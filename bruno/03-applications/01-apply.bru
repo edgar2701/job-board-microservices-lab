@@ -1,0 +1,25 @@
+meta {
+  name: Apply (candidate)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{base}}/applications/
+  body: json
+  auth: bearer
+}
+
+body:json {
+  {
+    "job_id": "{{jobId}}"
+  }
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}
+
+script:post-response {
+  bru.setVar("applicationId", res.body.id);
+}

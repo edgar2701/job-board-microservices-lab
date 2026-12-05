@@ -1,0 +1,196 @@
+asyncapi: 3.0.0
+info:
+  title: Search service (jobs.events consumer)
+  version: 1.0.0
+  description: >-
+    The Go search service (port 8085) consumes jobs.events and writes the search index (table search_jobs). It
+    publishes nothing to the domain bus. It writes to jobs.events.dlq only the records it cannot apply.
+
+    Consumer group search.jobs, auto-commit off, auto.offset.reset earliest (ConsumeResetOffset AtStart). Each
+    partition is handled in order, one record at a time, one Postgres transaction per record. The offset is committed
+    only after the record is applied, skipped, found to be a duplicate, or dead-lettered and the DLQ publish was
+    confirmed. Records that are not valid envelopes and records of unknown types follow the rules below.
+
+    Failure policy:
+    - Poison (no retry, DLQ at once, x-attempts 1): invalid UTF-8 or JSON, a value that is not one JSON object, a
+      missing envelope field, a non-canonical id, version other than 1, a trailing or malformed trace_id, a record key
+      that differs from data.id, missing or invalid data fields, status other than open or closed.
+    - Database outage (retry without end, 1 s doubling to a 30 s cap, never DLQ): connection and pool-acquire failures,
+      Postgres classes 08, 57P01 to 57P03 and 53300, a closed connection, io EOF or unexpected EOF, and network errors.
+    - Any other error (up to 3 retries after 200 ms, 1 s and 5 s, then DLQ with x-attempts 4).
+    - A failed DLQ publish blocks the partition: the offset is not committed until the DLQ publish succeeds.
+    - Unknown types are skipped and committed. They are checked for envelope validity but not for the key.
+
+    Idempotency: processed_events (consumer search.jobs) is written in the same transaction as the index upsert; a
+    duplicate event id rolls back the upsert and is committed.
+servers:
+  kafkaHost:
+    host: 127.0.0.1:9092
+    protocol: kafka
+    description: Host-side Kafka listener of the local single-broker cluster (port 9092). Inside containers the address is kafka:19092.
+channels:
+  jobsEvents:
+    address: jobs.events
+    description: Domain events of the Jobs service. Keyed by the job id (data.id).
+    messages:
+      jobCreated:
+        $ref: '#/components/messages/JobCreated'
+      jobClosed:
+        $ref: '#/components/messages/JobClosed'
+  jobsEventsDeadLetter:
+    address: jobs.events.dlq
+    description: Dead letters written by the search consumer. Value is the original record, byte for byte.
+    messages:
+      deadLetter:
+        $ref: '#/components/messages/DeadLetter'
+operations:
+  receiveJobsEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/jobsEvents'
+    summary: Consume job events into the search index (group search.jobs)
+    description: >-
+      Applies job.created and job.closed by upserting the full job snapshot into search_jobs. A closed row is
+      replaced only by a snapshot whose data.status is closed (upsert WHERE clause), so no
+      open snapshot reopens a closed job. The consumer does not check that job.closed carries status closed. Other types
+      are skipped. The record headers are read only for the trace context (traceparent); content-type is not checked.
+    messages:
+      - $ref: '#/channels/jobsEvents/messages/jobCreated'
+      - $ref: '#/channels/jobsEvents/messages/jobClosed'
+  sendJobsEventsDeadLetter:
+    action: send
+    channel:
+      $ref: '#/channels/jobsEventsDeadLetter'
+    summary: Dead-letter a record that cannot be applied
+    description: >-
+      The original key and value are republished unchanged with exactly five x- headers, plus the record's own
+      traceparent when it had one. No other original header is copied.
+    messages:
+      - $ref: '#/channels/jobsEventsDeadLetter/messages/deadLetter'
+components:
+  messages:
+    JobCreated:
+      name: job.created
+      title: job.created
+      summary: A job was created (Jobs service, Create).
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - $ref: '#/components/schemas/JobEventEnvelope'
+          - type: object
+            properties:
+              type:
+                const: job.created
+      bindings:
+        kafka:
+          key:
+            type: string
+            format: uuid
+            description: The job id (data.id). The consumer rejects the record when the key differs from data.id.
+    JobClosed:
+      name: job.closed
+      title: job.closed
+      summary: A job was closed (Jobs service, Close).
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - $ref: '#/components/schemas/JobEventEnvelope'
+          - type: object
+            properties:
+              type:
+                const: job.closed
+      bindings:
+        kafka:
+          key:
+            type: string
+            format: uuid
+            description: The job id (data.id). The consumer rejects the record when the key differs from data.id.
+    DeadLetter:
+      name: jobs.events.dlq record
+      title: Dead-lettered jobs.events record
+      summary: A record the search consumer could not apply.
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/DeadLetterHeaders'
+      payload:
+        description: >-
+          The original record value, copied byte for byte. It may be invalid JSON or invalid UTF-8, so no schema is
+          applied to it.
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The original record key, copied unchanged.
+  schemas:
+    JobEventEnvelope:
+      type: object
+      description: >-
+        Fixes the envelope fields this consumer relies on for jobs.events and the data object it reads.
+      required: [type, version, data]
+      properties:
+        type:
+          type: string
+          enum: [job.created, job.closed]
+          description: The consumer applies these two types. Any other type is skipped after the envelope check.
+        version:
+          type: integer
+          const: 1
+          description: Only version 1 is applied; any other value is poison.
+        data:
+          $ref: '#/components/schemas/JobSnapshot'
+    JobSnapshot:
+      type: object
+      description: >-
+        Full job snapshot, serialized by the Jobs service. The consumer
+        requires every field listed here to be present. It stores title, description, company, location, status,
+        created_at and closed_at and checks owner_id only for format. Extra fields are ignored.
+      required: [id, owner_id, title, description, company, location, status, created_at, closed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Canonical lowercase UUID. Must equal the record key.
+        owner_id:
+          type: string
+          format: uuid
+          description: Canonical lowercase UUID of the recruiter. Validated, not stored or indexed.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Stored. Length counted in characters (runes).
+        description:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: Stored and full-text indexed. Length counted in characters.
+        company:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Stored and full-text indexed.
+        location:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Stored and full-text indexed; also the exact-match filter of the search API.
+        status:
+          type: string
+          enum: [open, closed]
+          description: Any other value is poison. Only open jobs are returned by search.
+        created_at:
+          type: string
+          format: date-time
+          description: RFC 3339, parsed with fractional seconds allowed. Stored.
+        closed_at:
+          oneOf:
+            - type: 'null'
+            - type: string
+              format: date-time
+          description: Null while open, RFC 3339 once closed. Stored.

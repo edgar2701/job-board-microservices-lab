@@ -1,0 +1,15 @@
+meta {
+  name: Close job (owning recruiter)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{base}}/jobs/{{jobId}}/close
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenRecruiter}}
+}

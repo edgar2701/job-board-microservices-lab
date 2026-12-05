@@ -1,0 +1,411 @@
+openapi: 3.1.0
+info:
+  title: Auth service
+  version: 1.0.0
+  description: |
+    Credentials, login and RS256 access tokens (FastAPI, port 8081).
+
+    Conventions that apply to every response:
+    - `X-Request-Id` is set on every response. An incoming value is echoed when it matches
+      `[A-Za-z0-9._-]{1,128}`; otherwise a new 32-character hex id is generated.
+    - Errors are `application/problem+json` (RFC 9457 shape, `type` is always `about:blank`).
+      The 400 body names fields and messages only; it never echoes values, so passwords are not returned.
+    - Request bodies above 64 KB (65536 bytes) are refused with 413 before routing, on any path,
+      whether the length is declared or streamed. The gateway allows 10 MB; this cap is the service's own.
+    - Routes not listed here answer 404 `application/problem+json`. A known path with the wrong method
+      answers 405 `application/problem+json` with an `Allow` header.
+    - A path with a trailing slash that matches a route (for example `/login/`) is answered by Starlette
+      with 307 and a `Location` header without the problem body. This is not described per operation.
+    - Interactive docs and the OpenAPI document are not served by this service.
+    - No route requires a bearer token. Tokens issued here are verified by other services (Users, Jobs,
+      Applications) with the shared public key.
+servers:
+  - url: http://127.0.0.1:8081
+    description: Direct to the service (local run, or the container port mapping)
+  - url: http://127.0.0.1:8088/auth
+    description: Through the nginx gateway, which strips the `/auth` prefix (`/auth/login` reaches `/login`)
+tags:
+  - name: Health
+    description: Liveness with a bounded database ping.
+  - name: Credentials
+    description: Registration of a user with a role, and login that issues a token.
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Check the service and its database
+      description: |
+        Pings Postgres in a worker thread, bounded to 2 seconds (`PING_TIMEOUT_SECONDS`). Any exception
+        or timeout counts as down. Public: no token.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: The database answered.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: up
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: The ping failed, raised or timed out.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: down
+  /register:
+    post:
+      tags: [Credentials]
+      operationId: registerCredential
+      summary: Register a candidate or recruiter with email and password
+      description: |
+        Creates a credential row (`credentials` table) with an Argon2id password hash and the fixed `role`.
+        The role is written into every token later issued for this user and is not changed by login.
+        Email uniqueness is case-insensitive (unique index on `lower(email)`), so `Ada@example.com` and
+        `ada@example.com` are the same account.
+
+        This does not create a Users profile; the client calls the Users service afterwards.
+        Public: no token. Registration is not rate limited.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: ada@example.com
+              password: correct horse battery
+              role: candidate
+      responses:
+        '201':
+          description: The credential was created.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterCreated'
+              example:
+                id: 5f0c2a7e-0000-4000-8000-000000000001
+                email: ada@example.com
+                role: candidate
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: |
+            The email is already registered (any letter case). The 409 reveals whether an address exists;
+            the contract asks for it.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: about:blank
+                title: Conflict
+                status: 409
+                detail: email is already registered
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /login:
+    post:
+      tags: [Credentials]
+      operationId: login
+      summary: Exchange email and password for an RS256 access token
+      description: |
+        Issues an RS256 JWT with the claims `iss` (`job-board-auth`), `aud` (`job-board`), `sub` (the user id),
+        `role` (`candidate` or `recruiter`), `iat`, `exp` (`iat` plus `TOKEN_TTL_SECONDS`, 3600 by default),
+        and `jti` (a fresh UUID). Other services check the signature and the `exp`, `iss` and `aud` claims.
+
+        **Rate limit.** When `VALKEY_URL` is set, every attempt that reaches the endpoint is counted per
+        (lower-cased email, client socket address), before any database or password work. The counter
+        starts at the first attempt and lasts 900 seconds. Once the count passes 5, every further attempt in
+        the window gets 429, including one with the right password. A successful login clears the counter
+        only when a slot was reserved. Requests refused with 400 (body shape) and 413 (body size) are not
+        counted. The client address is the socket peer, not `X-Forwarded-For`; behind the gateway that peer is
+        nginx, so in practice the limit applies per email.
+        If Valkey is unreachable, the limit fails open: login proceeds and a warning is logged. When
+        `VALKEY_URL` is unset, no limit applies.
+
+        **Unknown email, wrong password and unusable email return the same 401**, with the same body and
+        header. An email longer than 254 characters, or one with control characters or lone surrogates, is not
+        looked up but still runs one password hash check, like an unknown email. An email longer than 1024
+        characters is refused by validation before the handler runs: 401 (not 400), with no password check
+        and no rate-limit count.
+
+        Public: no token.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: ada@example.com
+              password: correct horse battery
+      responses:
+        '200':
+          description: The credentials matched. The token is valid for `expires_in` seconds.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+              example:
+                access_token: <RS256 JWT>
+                token_type: Bearer
+                expires_in: 3600
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: |
+        Optional correlation id. Echoed back when it matches `[A-Za-z0-9._-]{1,128}`; otherwise replaced
+        by a generated id. Written to the JSON access log as `request_id`.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9._-]{1,128}$'
+  headers:
+    XRequestId:
+      description: The request id used for this response (echoed or generated).
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9._-]{1,128}$'
+  responses:
+    BadRequest:
+      description: |
+        The body is not valid JSON, has the wrong shape or type, a password breaks the rules (length 8 to 128,
+        no control characters), or the role is not `candidate` or `recruiter`. For a login: a missing or
+        non-string field, a password over 128 characters, malformed JSON or a non-object body. An over-long
+        email gives 401.
+        `errors[].field` is the last location segment of each failure (for malformed JSON this is a position
+        number). Values are never echoed.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            errors:
+              - field: password
+                message: String should have at most 128 characters
+    PayloadTooLarge:
+      description: The request body is over 65536 bytes, declared in `Content-Length` or streamed.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Content Too Large
+            status: 413
+            detail: request body is over 64 KB
+    InvalidCredentials:
+      description: |
+        Unknown email, wrong password, or an email that cannot be stored (over 254 characters, control
+        characters or lone surrogates). The body and the header are identical in every case.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        WWW-Authenticate:
+          description: Always `Bearer`.
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unauthorized
+            status: 401
+            detail: invalid email or password
+    TooManyRequests:
+      description: |
+        The (email, client address) pair has more than 5 counted attempts in the current 900-second window.
+        Also returned for a correct password while the window is closed. `Retry-After` is the seconds left on
+        the Valkey key, at least 1.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Retry-After:
+          description: Seconds until the counter expires.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Too Many Requests
+            status: 429
+            detail: too many failed logins; try again later
+    InternalError:
+      description: |
+        An unexpected exception (for example, the database is down during a query). The body has no detail
+        and no traceback.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Internal Server Error
+            status: 500
+  schemas:
+    RegisterRequest:
+      type: object
+      description: Extra fields are ignored.
+      required: [email, password, role]
+      properties:
+        email:
+          type: string
+          format: email
+          description: Checked by pydantic `EmailStr` (email-validator).
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: |
+            Length counted in characters. Characters in Unicode category `Cc` are refused: this includes tab,
+            newline, carriage return and DEL.
+          writeOnly: true
+        role:
+          type: string
+          enum: [candidate, recruiter]
+    RegisterCreated:
+      type: object
+      required: [id, email, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The new user id (`sub` of later tokens), canonical lowercase UUID.
+        email:
+          type: string
+          format: email
+          description: The address as accepted by `EmailStr`.
+        role:
+          type: string
+          enum: [candidate, recruiter]
+    LoginRequest:
+      type: object
+      description: Extra fields are ignored.
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          description: |
+            A plain string, not validated as an address. Up to 254 characters it is looked up; a longer one is
+            not looked up and gets 401, and above 1024 characters validation refuses it, also with 401.
+        password:
+          type: string
+          maxLength: 128
+          writeOnly: true
+          description: No minimum length and no character rules at login.
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+          description: |
+            RS256 JWT. Claims: `iss`, `aud`, `sub`, `role`, `iat`, `exp`, `jti`. There is no refresh token and no
+            revocation; a token is valid until `exp`.
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          minimum: 1
+          description: Lifetime in seconds (`TOKEN_TTL_SECONDS`, 3600 by default).
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [up, down]
+    Problem:
+      type: object
+      description: RFC 9457-shaped body used for every error. `type` is always `about:blank`.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          const: about:blank
+        title:
+          type: string
+          description: The HTTP reason phrase, for example `Bad Request`.
+        status:
+          type: integer
+        detail:
+          type: string
+          description: Present only when the code sets one.
+        errors:
+          type: array
+          description: Present only on 400 validation errors.
+          items:
+            $ref: '#/components/schemas/FieldError'
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          description: Last segment of the failing location, for example `password`.
+        message:
+          type: string
+          description: The validation message from pydantic. No input value is included.

@@ -1,0 +1,74 @@
+[
+  {
+    "title": "Backend Kotlin Engineer",
+    "description": "Build and operate event-driven services on the JVM. You will work with Postgres and Kafka in a team of six.",
+    "company": "Axiom Labs",
+    "location": "Madrid"
+  },
+  {
+    "title": "Go Platform Developer",
+    "description": "Design internal APIs and developer tooling in Go. Experience with gRPC and containers is a plus.",
+    "company": "Northwind Cloud",
+    "location": "Remote"
+  },
+  {
+    "title": "Python Data Engineer",
+    "description": "Own batch and streaming pipelines written in Python. Experience with Airflow and dbt is welcome.",
+    "company": "Quantia Analytics",
+    "location": "Barcelona"
+  },
+  {
+    "title": "Senior Java Developer",
+    "description": "Maintain a large Spring Boot system and help split it into smaller services. Strong testing habits are expected.",
+    "company": "Bay Systems",
+    "location": "Valencia"
+  },
+  {
+    "title": "Site Reliability Engineer",
+    "description": "Run SLOs, on-call rotations and incident reviews for customer-facing systems. Prometheus and Terraform are part of the stack.",
+    "company": "Orbital Telco",
+    "location": "Remote"
+  },
+  {
+    "title": "Developer Documentation Writer",
+    "description": "Write and maintain API references, guides and tutorials for the platform team. Experience with OpenAPI specifications is a plus.",
+    "company": "Open Node",
+    "location": "Seville"
+  },
+  {
+    "title": "QA Automation Engineer",
+    "description": "Write end-to-end and API test suites and keep the CI pipeline green. Browser testing experience is valued.",
+    "company": "Pixelforge",
+    "location": "Remote"
+  },
+  {
+    "title": "Frontend Web Developer",
+    "description": "Build accessible single-page interfaces with TypeScript. You will work closely with the design team.",
+    "company": "Vertex Studio",
+    "location": "Malaga"
+  },
+  {
+    "title": "Data Lakehouse Architect",
+    "description": "Define standards for the catalog and access control. Experience with open table formats is required.",
+    "company": "Cedar Data",
+    "location": "Bilbao"
+  },
+  {
+    "title": "Machine Learning Engineer",
+    "description": "Ship and monitor models in production with a small infrastructure team. Familiarity with feature stores is a plus.",
+    "company": "Helio Robotics",
+    "location": "Remote"
+  },
+  {
+    "title": "Application Security Engineer",
+    "description": "Review designs, run code analysis and coach teams on secure coding. Threat modelling experience is welcome.",
+    "company": "Shield Digital",
+    "location": "Madrid"
+  },
+  {
+    "title": "Rust Systems Engineer",
+    "description": "Write low-latency networking components and their benchmarks. You will pair with the operations team on production issues.",
+    "company": "Lattice Works",
+    "location": "Remote"
+  }
+]

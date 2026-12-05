@@ -1,0 +1,15 @@
+meta {
+  name: My applications
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base}}/applications/?limit=20
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}

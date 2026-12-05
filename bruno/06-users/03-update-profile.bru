@@ -1,0 +1,32 @@
+meta {
+  name: Update own profile
+  type: http
+  seq: 3
+}
+
+patch {
+  url: {{base}}/users/{{candidateUserId}}
+  body: json
+  auth: bearer
+}
+
+body:json {
+  {
+    "display_name": "Test candidate",
+    "bio": "Test bio"
+  }
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}
+
+tests {
+  test("responds 200", function() {
+    expect(res.status).to.equal(200);
+  });
+}
+
+docs {
+  Only the owner can change their profile; another user gets 403. bio: null clears it.
+}

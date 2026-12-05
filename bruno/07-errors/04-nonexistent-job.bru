@@ -1,0 +1,21 @@
+meta {
+  name: Nonexistent job: 404
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{base}}/jobs/00000000-0000-0000-0000-000000000000
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}
+
+tests {
+  test("responds 404", function() {
+    expect(res.status).to.equal(404);
+  });
+}

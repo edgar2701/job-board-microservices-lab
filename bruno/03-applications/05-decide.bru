@@ -1,0 +1,21 @@
+meta {
+  name: Decide (owning recruiter)
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{base}}/applications/{{applicationId}}/decision
+  body: json
+  auth: bearer
+}
+
+body:json {
+  {
+    "decision": "accepted"
+  }
+}
+
+auth:bearer {
+  token: {{tokenRecruiter}}
+}

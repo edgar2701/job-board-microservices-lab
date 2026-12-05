@@ -1,0 +1,145 @@
+# A request goes to the first or the second Notifications instance by hashing $request_id (50/50). Without
+# compose.scale.yaml NOTIFICATIONS_UPSTREAM_B equals NOTIFICATIONS_UPSTREAM, so both halves reach the same instance.
+split_clients "${request_id}" $notifications_up {
+    50%     ${NOTIFICATIONS_UPSTREAM};
+    *       ${NOTIFICATIONS_UPSTREAM_B};
+}
+
+server {
+    listen 80;
+    server_tokens off;
+    absolute_redirect off;
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    proxy_connect_timeout 2s;
+    client_max_body_size 10m;
+
+    # /metrics is a scrape endpoint for Prometheus on training-net, never a public route.
+    location ~ /metrics/?$ { return 404; }
+
+    location = /auth { return 308 /auth/$is_args$args; }
+    location /auth/ {
+        set $up http://${AUTH_UPSTREAM};
+        rewrite ^/auth/(.*)$ /$1 break;
+        proxy_pass $up;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header X-User-Id "";
+        add_header X-Request-Id $request_id always;
+    }
+
+    location = /users { return 308 /users/$is_args$args; }
+    location /users/ {
+        set $up http://${USERS_UPSTREAM};
+        rewrite ^/users/(.*)$ /$1 break;
+        proxy_pass $up;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header X-User-Id "";
+        add_header X-Request-Id $request_id always;
+    }
+
+    location = /jobs { return 308 /jobs/$is_args$args; }
+    location /jobs/ {
+        set $up http://${JOBS_UPSTREAM};
+        rewrite ^/jobs/(.*)$ /$1 break;
+        proxy_pass $up;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header X-User-Id "";
+        add_header X-Request-Id $request_id always;
+    }
+
+    location = /applications { return 308 /applications/$is_args$args; }
+    location /applications/ {
+        set $up http://${APPLICATIONS_UPSTREAM};
+        rewrite ^/applications/(.*)$ /$1 break;
+        proxy_pass $up;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header X-User-Id "";
+        add_header X-Request-Id $request_id always;
+    }
+
+    location = /search { return 308 /search/$is_args$args; }
+    location /search/ {
+        set $up http://${SEARCH_UPSTREAM};
+        rewrite ^/search/(.*)$ /$1 break;
+        proxy_pass $up;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header X-User-Id "";
+        add_header X-Request-Id $request_id always;
+    }
+
+    location = /notifications { return 308 /notifications/$is_args$args; }
+    location /notifications/ {
+        set $up http://$notifications_up;
+        rewrite ^/notifications/(.*)$ /$1 break;
+        proxy_pass $up;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header X-User-Id "";
+        add_header X-Request-Id $request_id always;
+    }
+
+    location /notifications/stream {
+        set $up http://$notifications_up;
+        rewrite ^/notifications/(.*)$ /$1 break;
+        proxy_pass $up;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header traceparent $http_traceparent;
+        proxy_set_header X-User-Id "";
+        proxy_set_header Connection "";
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 1h;
+        add_header X-Request-Id $request_id always;
+    }
+
+    # Static React app: built by `just web-build` into web/dist, mounted read-only.
+    location / {
+        root /usr/share/nginx/html;
+        index index.html;
+        try_files $uri $uri/ =404;
+        add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Cache-Control "no-cache" always;
+    }
+}

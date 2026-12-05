@@ -1,0 +1,22 @@
+meta {
+  name: Recruiter login
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{base}}/auth/login
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "email": "{{recruiterEmail}}",
+    "password": "{{seedPassword}}"
+  }
+}
+
+script:post-response {
+  bru.setVar("tokenRecruiter", res.body.access_token);
+}

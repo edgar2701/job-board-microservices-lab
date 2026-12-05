@@ -1,0 +1,54 @@
+# Shared AsyncAPI components.
+# Not a standalone document: the per-service files reference it with $ref.
+components:
+  schemas:
+    Envelope:
+      type: object
+      required: [id, type, version, occurred_at, trace_id, data]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Generated once, stable across retries (equals the outbox row id).
+        type:
+          type: string
+          description: "<entity>.<verb>, for example user.created."
+        version:
+          type: integer
+          minimum: 1
+          description: Bumped only on incompatible changes of data.
+        occurred_at:
+          type: string
+          format: date-time
+          description: UTC, ISO-8601 with Z.
+        trace_id:
+          type: [string, "null"]
+          pattern: "^[0-9a-f]{32}$"
+        data:
+          type: object
+          description: Full snapshot of the aggregate.
+    EventHeaders:
+      type: object
+      properties:
+        traceparent:
+          type: string
+          description: W3C trace context. Its trace id equals the envelope trace_id.
+        content-type:
+          type: string
+          const: application/json
+    DeadLetterHeaders:
+      type: object
+      required: [x-original-topic, x-original-partition, x-original-offset, x-error, x-attempts]
+      properties:
+        x-original-topic: { type: string }
+        x-original-partition: { type: string }
+        x-original-offset: { type: string }
+        x-error:
+          type: string
+          description: Simple class name of the cause. No message, no payload.
+        x-attempts:
+          type: string
+          description: Delivery attempts before the record was dead-lettered.
+        traceparent:
+          type: string
+          description: Copied unchanged when the original record had one.

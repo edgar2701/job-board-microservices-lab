@@ -1,0 +1,217 @@
+# Container mode for the services. Loaded ONLY by the services-* recipes in just/services.just:
+#   docker compose -f compose.yaml -f compose.services.yaml --env-file .env --env-file .state/containers.env
+# Hybrid recipes and plain `docker compose` never see this file. Container hosts and DB role URLs come from
+# .state/containers.env (written by just services-env); ${VAR:-} keeps a missing value empty, never :? .
+# Ports are published on 127.0.0.1 only. The anchor is repeated here because YAML anchors do not cross files.
+x-service: &service
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  cap_drop: [ALL]
+  restart: unless-stopped
+
+services:
+  jobs:
+    build: { context: ./services/jobs }
+    image: training/jobs:local
+    profiles: [services]
+    ports: ["127.0.0.1:8083:8083"]
+    mem_limit: 64m
+    <<: *service
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      PORT: "8083"
+      BIND_ADDRESS: "0.0.0.0"
+      DATABASE_URL: ${JOBS_DATABASE_URL:-}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      JWT_PUBLIC_KEY_FILE: /run/jwt/public.pem
+      OTEL_SERVICE_NAME: jobs
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
+    volumes:
+      - ./.state/jwt/public.pem:/run/jwt/public.pem:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8083/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+  search:
+    build: { context: ./services/search }
+    image: training/search:local
+    profiles: [services]
+    ports: ["127.0.0.1:8085:8085"]
+    mem_limit: 64m
+    <<: *service
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      PORT: "8085"
+      BIND_ADDRESS: "0.0.0.0"
+      DATABASE_URL: ${SEARCH_DATABASE_URL:-}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      JWT_PUBLIC_KEY_FILE: /run/jwt/public.pem
+      OTEL_SERVICE_NAME: search
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
+    volumes:
+      - ./.state/jwt/public.pem:/run/jwt/public.pem:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8085/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+  auth:
+    build: { context: ./services/auth }
+    image: training/auth:local
+    profiles: [services]
+    ports: ["127.0.0.1:8081:8081"]
+    mem_limit: 192m
+    <<: *service
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      PORT: "8081"
+      DATABASE_URL: ${AUTH_DATABASE_URL:-}
+      VALKEY_URL: ${VALKEY_URL:-}
+      JWT_PRIVATE_KEY_FILE: /run/jwt/private.pem
+      OTEL_SERVICE_NAME: auth
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
+    volumes:
+      - ./.state/jwt/private.pem:/run/jwt/private.pem:ro
+      - ./.state/jwt/public.pem:/run/jwt/public.pem:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+  users:
+    build: { context: ./services/users }
+    image: training/users:local
+    profiles: [services]
+    ports: ["127.0.0.1:8082:8082"]
+    mem_limit: 448m
+    <<: *service
+    read_only: true
+    tmpfs: ["/tmp:exec"]
+    environment:
+      PORT: "8082"
+      BIND_ADDRESS: "0.0.0.0"
+      DATABASE_URL: ${USERS_DATABASE_URL:-}
+      VALKEY_URL: ${VALKEY_URL:-}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      JWT_PUBLIC_KEY_FILE: /run/jwt/public.pem
+      OTEL_SERVICE_NAME: users
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
+    volumes:
+      - ./.state/jwt/public.pem:/run/jwt/public.pem:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8082/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 40s
+
+  applications:
+    build: { context: ./services/applications }
+    image: training/applications:local
+    profiles: [services]
+    ports: ["127.0.0.1:8084:8084"]
+    mem_limit: 448m
+    <<: *service
+    read_only: true
+    tmpfs: ["/tmp:exec"]
+    environment:
+      PORT: "8084"
+      BIND_ADDRESS: "0.0.0.0"
+      DATABASE_URL: ${APPLICATIONS_DATABASE_URL:-}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      JWT_PUBLIC_KEY_FILE: /run/jwt/public.pem
+      OTEL_SERVICE_NAME: applications
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
+    volumes:
+      - ./.state/jwt/public.pem:/run/jwt/public.pem:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8084/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 40s
+
+  # Notifications shares this namespace (network_mode below), so the port it serves is published here.
+  # This entry exists only when this file is loaded; hybrid `just aws-up` never sees it, so hybrid 8086 stays free.
+  aws-emulator:
+    ports: ["127.0.0.1:8086:8086"]
+
+  notifications:
+    build: { context: ./services/notifications }
+    image: training/notifications:local
+    profiles: [services]
+    network_mode: "service:aws-emulator"
+    mem_limit: 192m
+    <<: *service
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      PORT: "8086"
+      JWT_PUBLIC_KEY_FILE: /run/jwt/public.pem
+      VALKEY_URL: ${VALKEY_URL:-}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      USERS_URL: http://users:8082
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-}
+      AWS_CA_BUNDLE: /certs/ca.pem
+      OTEL_SERVICE_NAME: notifications
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
+    volumes:
+      - ./.state/jwt/public.pem:/run/jwt/public.pem:ro
+      - ./.state/aws-emulator/ca.pem:/certs/ca.pem:ro
+    depends_on:
+      aws-emulator: { condition: service_started }
+      kafka: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8086/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s

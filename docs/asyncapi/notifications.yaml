@@ -1,0 +1,260 @@
+asyncapi: 3.0.0
+info:
+  title: Notifications service (Kafka)
+  version: 1.0.0
+  description: |
+    The Notifications service (Python, port 8086) as a Kafka application. It is a CONSUMER of
+    `applications.events` only. It writes to the dead-letter topic `applications.events.dlq`, and it
+    publishes nothing else on Kafka.
+
+    Not Kafka channels, so not documented here (they are internal to the service):
+    - Valkey pub/sub `notifications:user:<recipient_id>`: the live signal, the Notification JSON, read by
+      the SSE hub (`GET /stream` in `docs/openapi/notifications.yaml`).
+    - SQS `notifications-send` (and `notifications-send-dlq`): delivery jobs for the email worker, with
+      body `{notification_id, recipient_id, type, channel: "email"}`.
+    - DynamoDB table `notifications_inbox`: the per-user inbox (pk `USER#<recipient_id>`, sk
+      `N#<notification id>`, TTL 30 days).
+
+    Topic `notifications.events` (and `.dlq`) exists in `config/kafka/topics.txt`, but no code in this
+    repository produces to it or consumes from it. It is therefore not a channel here.
+
+    Consumer settings (fixed in code, not configurable by environment): group id
+    `notifications.applications`, `enable.auto.commit=false`, `auto.offset.reset=earliest`. The consumer
+    is off when `KAFKA_BOOTSTRAP_SERVERS` is not set.
+defaultContentType: application/json
+servers:
+  kafka:
+    host: 127.0.0.1:9092
+    protocol: kafka
+    description: Host-side listener of the local broker (port 9092). Inside the containers the broker is `kafka:19092`.
+channels:
+  applicationsEvents:
+    address: applications.events
+    description: |
+      Application lifecycle events from the Applications service. Keyed by the application id
+      (`data.id`). Values are the JSON envelope, read as raw bytes and decoded by the consumer.
+    messages:
+      applicationSubmitted:
+        $ref: "#/components/messages/ApplicationSubmitted"
+      applicationAccepted:
+        $ref: "#/components/messages/ApplicationAccepted"
+      applicationRejected:
+        $ref: "#/components/messages/ApplicationRejected"
+      applicationWithdrawn:
+        $ref: "#/components/messages/ApplicationWithdrawn"
+  applicationsEventsDlq:
+    address: applications.events.dlq
+    description: |
+      Dead letters written by the Notifications consumer. Each record is the ORIGINAL key and value bytes,
+      unchanged, with the five `x-*` headers (and the record's own `traceparent` when it had one).
+      The producer chooses the partition. A dead letter is never retried by this service.
+    messages:
+      deadLetter:
+        $ref: "#/components/messages/DeadLetter"
+operations:
+  receiveApplicationsEvents:
+    action: receive
+    channel:
+      $ref: "#/channels/applicationsEvents"
+    summary: Consume application events and derive notifications
+    description: |
+      Consumer group `notifications.applications`, one thread, records handled one at a time per partition.
+      The offset is committed only after the record is finished: processed (or skipped), or dead-lettered
+      with the DLQ publish confirmed. Commit failures are logged; redelivery is safe because every effect
+      is idempotent.
+
+      Per record, in order:
+      1. Envelope checks (`parse_envelope`). Any failure is POISON (see below). Checked: value is valid
+         UTF-8 JSON object with no non-standard constants; key is present and UTF-8; envelope `id` is a
+         canonical UUID; `version` is the integer 1; `trace_id` is null or 32 lowercase hex; `occurred_at`
+         is ISO-8601 UTC ending in `Z` and a real date; `data` is an object.
+      2. Unknown `type` (not one of the four below): acknowledged and ignored. No `data` check, and the
+         key is not compared with `data.id`.
+      3. Known type: `data.id`, `data.job_id`, `data.candidate_id`, `data.recruiter_id` must be canonical
+         UUIDs; the record key must equal `data.id`; `data.status` must equal the status of the type.
+      4. `application.submitted`, `application.accepted`, `application.rejected`: a notification is written.
+         `application.withdrawn` passes step 3 and is then skipped (no notification, no SQS job, no live signal).
+      5. Notification write, in this order: inbox `put_if_absent` (conditional on the key, so a redelivery
+         is a DUPLICATE); SQS `send_message` to `notifications-send` (sent again on a redelivery); Valkey
+         publish of the live signal (errors are logged and swallowed; clients catch up on reconnect).
+
+      Failure policy:
+      - POISON (any cause in step 1 or 3): dead-lettered at once, `x-attempts: 1`, no retry.
+      - INFRA (botocore endpoint, connect, read or SSL errors; DynamoDB or SQS ClientError codes such as
+        throttling or missing queue, or HTTP status 5xx): retried without end, delay 1 s doubling to a 30 s
+        cap. Never dead-lettered; the offset is not committed, so the partition waits.
+      - RECORD (anything else): retried after 0.2 s, 1 s and 5 s; after the fourth failure it is
+        dead-lettered with `x-attempts: 4`.
+      - A dead-letter publish that is not confirmed is retried with the same backoff, and the offset is
+        not committed until the broker confirms it.
+      - A partition revocation abandons the in-flight record without committing it; it is redelivered later.
+    messages:
+      - $ref: "#/channels/applicationsEvents/messages/applicationSubmitted"
+      - $ref: "#/channels/applicationsEvents/messages/applicationAccepted"
+      - $ref: "#/channels/applicationsEvents/messages/applicationRejected"
+      - $ref: "#/channels/applicationsEvents/messages/applicationWithdrawn"
+  sendDeadLetters:
+    action: send
+    channel:
+      $ref: "#/channels/applicationsEventsDlq"
+    summary: Dead-letter records that cannot be processed
+    description: |
+      Published by the same consumer thread, with an idempotent producer (`acks=all`). Written only for
+      POISON records (`x-attempts: 1`) and for RECORD failures whose retries are exhausted
+      (`x-attempts: 4`). `x-error` is the simple class name of the cause (for a poison value with a decoding
+      cause, that cause's class name, otherwise `PoisonMessage`). It never carries a message or a payload.
+      A record with a null key or a null value is dead-lettered with that null.
+    messages:
+      - $ref: "#/channels/applicationsEventsDlq/messages/deadLetter"
+components:
+  messages:
+    ApplicationSubmitted:
+      name: application.submitted
+      title: application.submitted
+      summary: A candidate applied to a job. Notifies the recruiter.
+      contentType: application/json
+      headers:
+        $ref: "./common.yaml#/components/schemas/EventHeaders"
+      payload:
+        allOf:
+          - $ref: "./common.yaml#/components/schemas/Envelope"
+          - $ref: "#/components/schemas/ApplicationEventBody"
+          - type: object
+            required: [type, data]
+            properties:
+              type:
+                const: application.submitted
+              data:
+                properties:
+                  status:
+                    const: submitted
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The application id (`data.id`, canonical lowercase UUID).
+    ApplicationAccepted:
+      name: application.accepted
+      title: application.accepted
+      summary: The recruiter accepted an application. Notifies the candidate.
+      contentType: application/json
+      headers:
+        $ref: "./common.yaml#/components/schemas/EventHeaders"
+      payload:
+        allOf:
+          - $ref: "./common.yaml#/components/schemas/Envelope"
+          - $ref: "#/components/schemas/ApplicationEventBody"
+          - type: object
+            required: [type, data]
+            properties:
+              type:
+                const: application.accepted
+              data:
+                properties:
+                  status:
+                    const: accepted
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The application id (`data.id`, canonical lowercase UUID).
+    ApplicationRejected:
+      name: application.rejected
+      title: application.rejected
+      summary: The recruiter rejected an application. Notifies the candidate.
+      contentType: application/json
+      headers:
+        $ref: "./common.yaml#/components/schemas/EventHeaders"
+      payload:
+        allOf:
+          - $ref: "./common.yaml#/components/schemas/Envelope"
+          - $ref: "#/components/schemas/ApplicationEventBody"
+          - type: object
+            required: [type, data]
+            properties:
+              type:
+                const: application.rejected
+              data:
+                properties:
+                  status:
+                    const: rejected
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The application id (`data.id`, canonical lowercase UUID).
+    ApplicationWithdrawn:
+      name: application.withdrawn
+      title: application.withdrawn
+      summary: The candidate withdrew an application. Validated, then ignored by Notifications.
+      contentType: application/json
+      headers:
+        $ref: "./common.yaml#/components/schemas/EventHeaders"
+      payload:
+        allOf:
+          - $ref: "./common.yaml#/components/schemas/Envelope"
+          - $ref: "#/components/schemas/ApplicationEventBody"
+          - type: object
+            required: [type, data]
+            properties:
+              type:
+                const: application.withdrawn
+              data:
+                properties:
+                  status:
+                    const: withdrawn
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The application id (`data.id`, canonical lowercase UUID).
+    DeadLetter:
+      name: applications.events.dlq record
+      title: Dead letter
+      summary: The original record, byte for byte, with the failure described in the headers.
+      contentType: application/octet-stream
+      description: |
+        The payload is the original value bytes, which may be invalid UTF-8, invalid JSON, or null. It is
+        not a valid envelope in general, so no schema beyond "any value" is stated.
+      headers:
+        $ref: "./common.yaml#/components/schemas/DeadLetterHeaders"
+      payload:
+        description: The original value, unchanged. Null when the original value was null.
+      bindings:
+        kafka:
+          key:
+            description: The original key bytes, unchanged. Null when the original key was null. May not be valid UTF-8.
+  schemas:
+    ApplicationEventBody:
+      type: object
+      description: |
+        The fields this consumer reads from the envelope and `data`. Other fields of `data` are ignored
+        (the producer may send more). `version` must be 1; any other value is a POISON record.
+      required: [id, type, version, occurred_at, trace_id, data]
+      properties:
+        version:
+          const: 1
+        data:
+          type: object
+          required: [id, job_id, candidate_id, recruiter_id, status]
+          properties:
+            id:
+              type: string
+              format: uuid
+              description: The application id. Must equal the record key. Becomes `application_id`.
+            job_id:
+              type: string
+              format: uuid
+              description: Becomes `job_id` of the notification.
+            candidate_id:
+              type: string
+              format: uuid
+              description: For submitted this is the actor; for accepted and rejected this is the recipient.
+            recruiter_id:
+              type: string
+              format: uuid
+              description: For submitted this is the recipient; for accepted and rejected this is the actor.
+            status:
+              type: string
+              enum: [submitted, accepted, rejected, withdrawn]
+              description: Must equal the status of the event type; any other value is POISON.

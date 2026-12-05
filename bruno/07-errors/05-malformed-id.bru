@@ -1,0 +1,25 @@
+meta {
+  name: Malformed id: 400
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{base}}/jobs/not-a-uuid
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}
+
+tests {
+  test("responds 400", function() {
+    expect(res.status).to.equal(400);
+  });
+}
+
+docs {
+  An id that is not a UUID must be 400, not 500.
+}

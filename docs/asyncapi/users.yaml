@@ -1,0 +1,131 @@
+asyncapi: 3.0.0
+info:
+  title: Users service events
+  version: 1.0.0
+  description: |
+    Events published by the Users service (Kotlin) to topic `users.events` (default; `USERS_EVENTS_TOPIC` overrides it).
+    The service only produces. It consumes no topic and writes no `.dlq` topic.
+
+    Production: transactional outbox. A profile write and its outbox row commit in one transaction. A polling relay,
+    single-runner through a Postgres advisory lock, publishes rows in `seq` order, one transaction per batch of up to 50
+    rows. Producer settings: `acks=all`, idempotence on, string key and value.
+
+    Delivery is at-least-once: a crash between publish and commit publishes the batch again. The envelope `id`
+    (equal to the outbox row id, stable across retries) is the dedupe key.
+
+    Failure handling, as coded:
+    - Per-record failure (record too large, Kafka serialization, invalid or corrupt record, JSON build failure): one attempt
+      is counted and `last_error` is set. The batch stops at that row, so later rows wait. After 10 attempts the row
+      is quarantined: skipped, logged at ERROR once a minute, never dead-lettered. Quarantined rows stay unpublished
+      until an operator resets them, so later events of the same user can be published before them.
+    - Systemic failure (timeouts, network, metadata, authorization, invalid topic, producer fencing, unknown Kafka
+      errors): no attempt is counted, `last_error` is set, the loop waits 2 s and the producer is recreated.
+    - Shutdown during a publish rolls the batch back: no row is marked and no attempt is counted.
+    - Published rows are deleted from the outbox table after 1 day. This is not a Kafka retention setting.
+
+    Ordering: all events of one user share the key, so they keep their order on one partition, except for the
+    quarantine case above.
+servers:
+  kafka-host:
+    host: 127.0.0.1:9092
+    protocol: kafka
+    description: Host listener of the local broker. Inside containers the broker is `kafka:19092`.
+defaultContentType: application/json
+channels:
+  usersEvents:
+    address: users.events
+    description: All user profile events. The message key is the user id.
+    messages:
+      userCreated:
+        $ref: '#/components/messages/UserCreated'
+      userUpdated:
+        $ref: '#/components/messages/UserUpdated'
+operations:
+  publishUserEvent:
+    action: send
+    channel:
+      $ref: '#/channels/usersEvents'
+    summary: Publish user.created and user.updated events.
+    description: |
+      `user.created` is written when POST / creates a profile. `user.updated` is written when PATCH /{id} changes at
+      least one value. A no-op PATCH writes nothing. Both are written to the outbox in the same transaction as the
+      profile change, so an event exists if and only if the change does.
+    messages:
+      - $ref: '#/channels/usersEvents/messages/userCreated'
+      - $ref: '#/channels/usersEvents/messages/userUpdated'
+
+components:
+  messages:
+    UserCreated:
+      name: user.created
+      title: user.created
+      summary: A profile was created (POST /).
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, data]
+            properties:
+              type:
+                const: user.created
+              version:
+                const: 1
+              data:
+                $ref: '#/components/schemas/UserSnapshot'
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: User id, canonical lowercase UUID text.
+
+    UserUpdated:
+      name: user.updated
+      title: user.updated
+      summary: A profile changed (PATCH /{id}, only when a value changed).
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, data]
+            properties:
+              type:
+                const: user.updated
+              version:
+                const: 1
+              data:
+                $ref: '#/components/schemas/UserSnapshot'
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: User id, canonical lowercase UUID text.
+
+  schemas:
+    UserSnapshot:
+      type: object
+      description: |
+        Full profile state after the change, built from the row as written (`userEvent` in the producer code).
+        Contains personal data (`email`): consumers must not expose it to readers who may not see the email.
+      required: [id, email, display_name, bio]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Profile id, the same as the message key.
+        email:
+          type: string
+          description: Trimmed and lowercased.
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        bio:
+          type: [string, 'null']
+          maxLength: 500
+          description: Null when no bio is set.

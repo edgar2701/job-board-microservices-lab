@@ -1,0 +1,23 @@
+groups:
+  - name: slo
+    interval: 15s
+    rules:
+      # SLI: share of requests answered with a 5xx over the last 5 minutes (/health and /metrics are not counted).
+      - record: service:http_error_ratio:rate5m
+        expr: sum(rate(http_server_requests_total{job="jobs",status=~"5.."}[5m])) / sum(rate(http_server_requests_total{job="jobs"}[5m]))
+        labels:
+          service: jobs
+
+      - record: service:http_error_ratio:rate5m
+        expr: sum(rate(http_server_requests_seconds_count{job="applications",status=~"5.."}[5m])) / sum(rate(http_server_requests_seconds_count{job="applications"}[5m]))
+        labels:
+          service: applications
+
+      # Burn rate 5 against a 1 percent error budget (SLO 99 percent). No notification channel by design: read /alerts or the ALERTS series.
+      - alert: ServiceErrorBudgetBurn
+        expr: service:http_error_ratio:rate5m > 0.05
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "5 percent errors against a 1 percent budget (burn rate 5)"

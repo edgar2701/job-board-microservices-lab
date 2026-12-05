@@ -1,0 +1,31 @@
+meta {
+  name: Apply twice: 409
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{base}}/applications/
+  body: json
+  auth: bearer
+}
+
+body:json {
+  {
+    "job_id": "{{jobId}}"
+  }
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}
+
+tests {
+  test("responds 409", function() {
+    expect(res.status).to.equal(409);
+  });
+}
+
+docs {
+  Run after 03 Applications / 01 Apply (candidate), with the same jobId. If there is no earlier application, it responds with a different code.
+}

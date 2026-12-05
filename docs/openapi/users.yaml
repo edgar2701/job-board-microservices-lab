@@ -1,0 +1,441 @@
+openapi: 3.1.0
+info:
+  title: Users service
+  version: 1.0.0
+  description: |
+    Profiles of the job board (Kotlin, Ktor). A profile id is the `sub` claim of the caller's bearer token:
+    POST creates the caller's own profile, PATCH changes only the caller's own profile. Any valid token is accepted
+    (the `role` claim is ignored). GET returns the full profile (with `email`) to its owner and the public fields
+    (without `email`) to anyone else.
+
+    Errors are `application/problem+json` (RFC 9457) and never carry exception messages or stack traces.
+    Every response carries `X-Request-Id`: a well-formed inbound value is echoed, otherwise one is generated.
+
+    Body limit: 64 KB. A declared `Content-Length` above the limit gets 413 before authentication runs, so a
+    request without a token can still get 413.
+
+    Unknown paths get a 404 `application/problem+json` body. Not listed below because they are not operations.
+    `/metrics` is not served by this service.
+servers:
+  - url: http://127.0.0.1:8082
+    description: Direct (local run, or container port published on loopback)
+  - url: http://127.0.0.1:8088/users
+    description: Through the nginx gateway, which strips the `/users` prefix
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Liveness, database reachability and relay state
+      description: |
+        Public. Answers 503 when the outbox relay loop has stopped (nothing is published until a restart), or when the
+        database does not answer a `SELECT 1` within 2 seconds. The relay field is absent when no broker is configured.
+      security: []
+      responses:
+        '200':
+          description: The database answers and the relay (when configured) is running.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+        '503':
+          description: The relay stopped, or the database did not answer in time.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /:
+    post:
+      operationId: createUser
+      summary: Create the caller's profile
+      description: |
+        Auth: bearer token, any role. The new profile id is the caller's `sub` claim.
+
+        Input is normalized before validation: `email` is trimmed and lowercased, `display_name` is trimmed.
+        `bio` is stored as sent (not trimmed). Rules, each violation is a 400 with an `errors` list:
+        - `email` (field `email`): at most 254 code points and must match `[^@\s]+@[^@\s]+\.[^@\s]+` as a whole value.
+        - `display_name` (field `display_name`): 1 to 80 code points after trimming; blank is invalid.
+        - `bio` (field `bio`): optional; at most 500 code points.
+        - Every text field: no ISO control characters (for example tab or newline), message
+          `must not contain control characters`.
+
+        Conflicts: a second POST by the same caller, or an email that is already used (case-insensitive), gives 409.
+        Side effect: one `user.created` event is written to the outbox in the same transaction (see the AsyncAPI file).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUser'
+      responses:
+        '201':
+          description: Created. Returns the full profile, including `email`.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Profile id (canonical UUID text, dashes required, either letter case). Anything else is 400.
+        schema:
+          $ref: '#/components/schemas/UuidText'
+    get:
+      operationId: getUser
+      summary: Read a profile
+      description: |
+        Auth: bearer token, any role.
+        - Caller is the owner: 200 with the full profile (`User`, includes `email`).
+        - Otherwise: 200 with the public profile (`PublicUser`, no `email`).
+        - Unknown id: 404, for any caller. Existence of an id is therefore visible to every authenticated caller.
+        Profiles are cached in Valkey when it is configured (60 s TTL); a 404 is never cached.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The owner gets `User`; any other caller gets `PublicUser`.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/User'
+                  - $ref: '#/components/schemas/PublicUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: patchUser
+      summary: Change the caller's own profile
+      description: |
+        Auth: bearer token, any role. Only the owner may patch: another caller gets 403. The ownership check runs
+        before the body is read, so a 403 does not depend on the body.
+
+        The body must be a JSON object: an empty body is 400, and a body without a JSON `Content-Type` is 415.
+        Body fields are all optional; `{}` is valid and changes nothing.
+        - `display_name`: absent means unchanged. When present it must be a JSON string; `null` or a non-string is
+          a 400 with field `display_name`. The value is trimmed, then 1 to 80 code points.
+        - `bio`: absent means unchanged; `null` clears it; a string sets it (stored as sent, at most 500 code points).
+          Any other JSON type is a 400 with field `bio`, message `must be a string or null`.
+        - Control characters are rejected in both fields (400).
+
+        A change bumps `updated_at` and writes one `user.updated` outbox event. A request that changes nothing
+        returns 200 with the current profile, writes no event and leaves `updated_at` unchanged.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchUser'
+      responses:
+        '200':
+          description: The profile after the change. The caller is the owner, so the full `User` is returned.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        RS256 token issued by the Auth service. Checked: issuer `job-board-auth`, audience `job-board`,
+        `exp` present and not expired (30 s leeway), `sub` a UUID. The `role` claim is not checked.
+
+  headers:
+    RequestId:
+      description: Echoed when the inbound `X-Request-Id` is 1 to 128 characters of `A-Za-z0-9._-`; otherwise generated.
+      schema:
+        type: string
+
+  schemas:
+    UuidText:
+      type: string
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      description: Canonical UUID text. Returned in lowercase.
+
+    User:
+      type: object
+      description: Full profile. Returned to its owner only.
+      required: [id, email, display_name, bio, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          description: Trimmed and lowercased. Personal data.
+        display_name:
+          type: string
+        bio:
+          type: [string, 'null']
+          description: Null when no bio is set.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC, ISO-8601 with Z.
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC, ISO-8601 with Z. Changes only when a value changes.
+
+    PublicUser:
+      type: object
+      description: Profile as seen by a caller who does not own it. Same fields as `User` without `email`.
+      required: [id, display_name, bio, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        bio:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateUser:
+      type: object
+      description: Body of POST /. Unknown fields are ignored. Field rules are in the operation description.
+      required: [email, display_name]
+      properties:
+        email:
+          type: string
+          description: Trimmed and lowercased before validation. Must be unique (case-insensitive).
+        display_name:
+          type: string
+          description: Trimmed before validation; 1 to 80 code points after trimming.
+        bio:
+          type: [string, 'null']
+          maxLength: 500
+          description: Optional. Null or absent means no bio.
+
+    PatchUser:
+      type: object
+      description: Body of PATCH /{id}. All fields optional; unknown fields are ignored. Rules are in the operation description.
+      properties:
+        display_name:
+          type: string
+          description: Absent means unchanged. Null is rejected with 400.
+        bio:
+          type: [string, 'null']
+          maxLength: 500
+          description: Absent means unchanged; null clears the bio.
+
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [up, down]
+        relay:
+          type: string
+          enum: [stopped]
+          description: Present only when the outbox relay loop has stopped.
+
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          enum: [email, display_name, bio]
+        message:
+          type: string
+          description: Fixed text per rule, for example `must be 1 to 80 characters`.
+
+    Problem:
+      type: object
+      description: RFC 9457 problem details. Never carries exception messages or stack traces.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          default: about:blank
+        title:
+          type: string
+          description: Fixed per status, for example `Bad Request`, `Validation failed`, `Not Found`.
+        status:
+          type: integer
+        detail:
+          type: string
+          description: Present for some errors only.
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+          description: Present on validation failures only.
+
+  responses:
+    BadRequest:
+      description: |
+        Either a malformed id or body (title `Bad Request`, detail `id must be a UUID` or `malformed request body`),
+        or a validation failure (title `Validation failed`, with `errors`). A body that is not a JSON object is malformed.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    Unauthorized:
+      description: Missing, malformed, expired or wrongly signed token (title `Unauthorized`).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+        WWW-Authenticate:
+          description: Always `Bearer`.
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    Forbidden:
+      description: The caller is not the owner of the profile (title `Forbidden`).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    NotFound:
+      description: No profile with this id (title `Not Found`, no detail).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    Conflict:
+      description: The caller already has a profile, or the email is already used (title `Conflict`).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    PayloadTooLarge:
+      description: Request body over 64 KB (title `Payload Too Large`). A declared `Content-Length` over the limit is refused before authentication; a body without it gets this only after the token is checked.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    UnsupportedMediaType:
+      description: Missing or non-JSON Content-Type (title `Unsupported Media Type`).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    ServiceUnavailable:
+      description: The connection pool could not hand out a connection in time (title `Service Unavailable`). Retry after the delay.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+        Retry-After:
+          description: Always `1` (seconds).
+          schema:
+            type: string
+            const: '1'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+    InternalServerError:
+      description: Unhandled error (title `Internal Server Error`, no detail). The cause is logged, not returned.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'

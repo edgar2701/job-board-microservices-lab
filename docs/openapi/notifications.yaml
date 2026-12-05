@@ -1,0 +1,589 @@
+openapi: 3.1.0
+info:
+  title: Notifications service
+  version: 1.0.0
+  description: |
+    Per-user inbox of application notifications (Python, FastAPI, port 8086). Notifications are derived
+    from `application.submitted`, `application.accepted` and `application.rejected` events consumed from
+    Kafka `applications.events` (AsyncAPI document: `docs/asyncapi/notifications.yaml`). Clients read
+    their inbox over REST and receive live notifications over Server-Sent Events on `GET /stream`.
+
+    Authentication: every route except `GET /health` requires `Authorization: Bearer <JWT>` (RS256,
+    issuer `job-board-auth`, audience `job-board`). Both roles (`candidate`, `recruiter`) may call the
+    service. Each caller sees only its own inbox: the storage key is built from the token `sub`, so an
+    id that belongs to another user is reported as not found.
+
+    Conventions for every route:
+    - Every response carries `X-Request-Id` (a well-formed inbound value is reused, otherwise generated).
+    - Errors are `application/problem+json` with `type: about:blank`, `title` (the HTTP phrase) and
+      `status`, plus `detail` only where a response below shows one. No stack traces, no input echo.
+    - A declared or streamed request body over 64 KB is answered `413` before routing or
+      authentication, on any path and method.
+    - An unknown path is `404`; a wrong method is `405` with an `Allow` header.
+
+    The gateway (`http://127.0.0.1:8088/notifications`) strips the `/notifications` prefix. It serves
+    `/notifications/stream` with buffering off and a one-hour read timeout. Connections that stay open
+    longer than that are cut by nginx.
+  contact:
+    name: Job board
+servers:
+  - url: http://127.0.0.1:8086
+    description: Direct (local run, or container port published on loopback).
+  - url: http://127.0.0.1:8088/notifications
+    description: Through the nginx gateway, which strips the /notifications prefix.
+security:
+  - bearerAuth: []
+tags:
+  - name: Inbox
+    description: Read and mark notifications of the caller.
+  - name: Live
+    description: Server-Sent Events stream of new notifications.
+  - name: Ops
+    description: Liveness probe.
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [Ops]
+      summary: Liveness of the store, the Kafka consumer and the delivery worker
+      description: |
+        No authentication. The store check is a DynamoDB table-ready ping bounded to 2 seconds, and only
+        one ping is in flight at a time: while a ping hangs, the answer is `503` without starting another.
+        The consumer and worker checks apply only when those components are configured. Without
+        `KAFKA_BOOTSTRAP_SERVERS` the consumer is off and not checked.
+      security: []
+      responses:
+        "200":
+          description: Store reachable and every configured background thread alive.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              example:
+                status: up
+        "503":
+          description: |
+            The store ping failed or timed out, or the consumer or the delivery worker thread has stopped.
+            Body `status` is `down`; `consumer` or `worker` is `stopped` when that thread is the cause.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              examples:
+                storeDown:
+                  value:
+                    status: down
+                consumerStopped:
+                  value:
+                    status: down
+                    consumer: stopped
+                workerStopped:
+                  value:
+                    status: down
+                    worker: stopped
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/ContentTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /:
+    get:
+      operationId: listNotifications
+      tags: [Inbox]
+      summary: List the caller's notifications, newest first
+      description: |
+        Returns one page of the caller's inbox, newest first (the sort key starts with the event time).
+        `limit` defaults to 20. Use `next_cursor` from a page as `cursor` to get the next page; it is
+        `null` on the last page. A cursor is bound to the caller: a cursor issued to another user, or one
+        that was altered, is `400`.
+
+        Each item's `actor_name` comes from the Users service. When Users is slow or unavailable the name
+        is `null` and the request still succeeds. Roles: `candidate` and `recruiter` (any valid role).
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of notifications.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPage"
+              example:
+                items:
+                  - id: 20261202T101500123Z_11111111-1111-4111-8111-111111111111
+                    type: application.submitted
+                    recipient_id: 22222222-2222-4222-8222-222222222222
+                    actor_id: 33333333-3333-4333-8333-333333333333
+                    actor_name: Example Candidate
+                    application_id: 11111111-1111-4111-8111-111111111111
+                    job_id: 44444444-4444-4444-8444-444444444444
+                    created_at: 2026-12-02T10:15:00.123Z
+                    read_at: null
+                    emailed_at: null
+                next_cursor: null
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/ContentTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /{notification_id}/read:
+    post:
+      operationId: markNotificationRead
+      tags: [Inbox]
+      summary: Mark one of the caller's notifications as read
+      description: |
+        Sets `read_at` to the current time the first time. Later calls succeed and keep the first
+        `read_at` (idempotent). The id must belong to the caller: another user's id, or one that does not
+        exist, is `404`. Roles: `candidate` and `recruiter`. The response is the updated notification.
+      parameters:
+        - $ref: "#/components/parameters/NotificationId"
+      responses:
+        "200":
+          description: The notification, with `read_at` set.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notification"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/ContentTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /stream:
+    get:
+      operationId: openNotificationStream
+      tags: [Live]
+      summary: Open the live notification stream (Server-Sent Events)
+      description: |
+        Opens a `text/event-stream` response that stays open. Each notification arrives as one frame:
+
+        ```
+        id: <notification id>
+        event: notification
+        data: <Notification JSON, one line>
+
+        ```
+
+        A heartbeat comment `: ping` is sent after 15 seconds without any frame. Clients ignore it.
+
+        Without `Last-Event-ID` the stream sends only notifications that arrive after it opened. With
+        `Last-Event-ID: <notification id>`, the server first replays every notification of the caller
+        whose id sorts after that value (oldest first, read consistently from DynamoDB, all pages), then
+        continues with live frames. The replay is read before the `200` is sent, so a store outage is a
+        `503` and no stream is opened. A notification that is both replayed and received live is sent once
+        on that stream (de-duplicated by id, not by comparing ids).
+
+        Each frame's `data` is the same JSON as the `Notification` schema, with `actor_name` filled when it
+        can be resolved. Live frames have `read_at` and `emailed_at` `null`, because the live signal never
+        carries them. Replayed frames carry the stored values, so either can be set.
+
+        The stream ends when the token `exp` is reached (no leeway at that point), when the server shuts
+        down, or when the client disconnects, and then the response simply closes with no error frame.
+        A token that is already expired when the stream connects (up to 30 seconds of leeway are accepted
+        at connect) gets `200` and an immediately closed stream.
+
+        A user may hold at most 5 open streams. A slow reader whose queue of 100 pending frames is full is
+        disconnected; reconnect with `Last-Event-ID` to receive what was missed.
+
+        Roles: `candidate` and `recruiter`. The `EventSource` API cannot send an `Authorization` header;
+        clients must use a fetch-based reader.
+      parameters:
+        - $ref: "#/components/parameters/LastEventId"
+      responses:
+        "200":
+          description: The stream is open. The body is `text/event-stream` (charset utf-8, as Starlette adds it).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Cache-Control:
+              description: Always `no-cache`.
+              schema:
+                type: string
+                const: no-cache
+            X-Accel-Buffering:
+              description: Always `no`, so nginx does not buffer the stream.
+              schema:
+                type: string
+                const: "no"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  A sequence of frames separated by blank lines, as described in the operation description.
+                  Frame kinds: `id` + `event: notification` + `data` (a notification), or `: ping` (heartbeat).
+              example: "id: 20261202T101500123Z_11111111-1111-4111-8111-111111111111\nevent: notification\ndata: {\"id\":\"20261202T101500123Z_11111111-1111-4111-8111-111111111111\",\"type\":\"application.submitted\",\"recipient_id\":\"22222222-2222-4222-8222-222222222222\",\"actor_id\":\"33333333-3333-4333-8333-333333333333\",\"actor_name\":\"Example Candidate\",\"application_id\":\"11111111-1111-4111-8111-111111111111\",\"job_id\":\"44444444-4444-4444-8444-444444444444\",\"created_at\":\"2026-12-02T10:15:00.123Z\",\"read_at\":null,\"emailed_at\":null}\n\n: ping\n\n"
+        "400":
+          description: |
+            `Last-Event-ID` is present but is not a notification id (`YYYYMMDDTHHMMSSmmmZ_<uuid>`). Checked
+            before the stream slot is taken.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: about:blank
+                title: Bad Request
+                status: 400
+                detail: Last-Event-ID must be a notification id
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/ContentTooLarge"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 JWT from the Auth service. Required `exp`, `iss` = `job-board-auth`, `aud` = `job-board`, `sub` a canonical UUID, `role` `candidate` or `recruiter`.
+  headers:
+    XRequestId:
+      description: Echo of the inbound `X-Request-Id` when it matches `[A-Za-z0-9._-]{1,128}`, otherwise a generated 32-character hex value.
+      schema:
+        type: string
+        maxLength: 128
+  parameters:
+    NotificationId:
+      name: notification_id
+      in: path
+      required: true
+      description: Notification id `YYYYMMDDTHHMMSSmmmZ_<application event uuid>`. A malformed id is `400`; a well-formed id that is not in the caller's inbox is `404`.
+      schema:
+        $ref: "#/components/schemas/NotificationId"
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size, 1 to 100. Digits only (`-1`, ` 5` and `1e2` are `400`).
+      schema:
+        type: string
+        default: "20"
+        pattern: "^[0-9]+$"
+        maxLength: 3
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor from `next_cursor` of the previous page. Bound to the caller.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
+        pattern: "^[A-Za-z0-9_-]+$"
+    LastEventId:
+      name: Last-Event-ID
+      in: header
+      required: false
+      description: Id of the last notification the client received. Must be a notification id; anything else is `400`.
+      schema:
+        $ref: "#/components/schemas/NotificationId"
+  schemas:
+    NotificationId:
+      type: string
+      description: "`YYYYMMDDTHHMMSSmmmZ_<uuid>`: the event time truncated to milliseconds (UTC), an underscore, and the application event id. Sorts by time."
+      pattern: "^[0-9]{8}T[0-9]{9}Z_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      examples:
+        - 20261202T101500123Z_11111111-1111-4111-8111-111111111111
+    Timestamp:
+      type: string
+      description: UTC, always with milliseconds and a `Z` suffix.
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+      examples:
+        - 2026-12-02T10:15:00.123Z
+    Notification:
+      type: object
+      description: One inbox item. The same shape is used by REST responses and by SSE frames.
+      additionalProperties: false
+      required: [id, type, recipient_id, actor_id, actor_name, application_id, job_id, created_at, read_at, emailed_at]
+      properties:
+        id:
+          $ref: "#/components/schemas/NotificationId"
+        type:
+          type: string
+          description: Only the three types that produce a notification. `application.withdrawn` is consumed and produces none.
+          enum: [application.submitted, application.accepted, application.rejected]
+        recipient_id:
+          type: string
+          format: uuid
+          description: The user whose inbox holds the item. For `application.submitted` this is the recruiter; for accepted and rejected it is the candidate.
+        actor_id:
+          type: string
+          format: uuid
+          description: The other party. The candidate for `application.submitted`, the recruiter for accepted and rejected.
+        actor_name:
+          type: [string, "null"]
+          description: Display name from the Users service. `null` when unknown or when Users could not be reached in time.
+        application_id:
+          type: string
+          format: uuid
+        job_id:
+          type: string
+          format: uuid
+        created_at:
+          allOf:
+            - $ref: "#/components/schemas/Timestamp"
+          description: The event `occurred_at`, truncated to milliseconds.
+        read_at:
+          type: [string, "null"]
+          description: Set by `POST /{notification_id}/read`; `null` until then.
+          pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        emailed_at:
+          type: [string, "null"]
+          description: Set by the delivery worker when the email has been sent; `null` until then. Always present in the JSON, `null` when absent.
+          pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+      example:
+        id: 20261202T101500123Z_11111111-1111-4111-8111-111111111111
+        type: application.accepted
+        recipient_id: 22222222-2222-4222-8222-222222222222
+        actor_id: 33333333-3333-4333-8333-333333333333
+        actor_name: null
+        application_id: 11111111-1111-4111-8111-111111111111
+        job_id: 44444444-4444-4444-8444-444444444444
+        created_at: 2026-12-02T10:15:00.123Z
+        read_at: null
+        emailed_at: null
+    NotificationPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: Newest first. At most `limit` items.
+          items:
+            $ref: "#/components/schemas/Notification"
+        next_cursor:
+          type: [string, "null"]
+          description: Pass as `cursor` for the next page. `null` when this is the last page.
+          maxLength: 512
+          pattern: "^[A-Za-z0-9_-]+$"
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [up, down]
+        consumer:
+          type: string
+          enum: [stopped]
+          description: Present only with status `down`, when the consumer thread has stopped.
+        worker:
+          type: string
+          enum: [stopped]
+          description: Present only with status `down`, when the delivery worker thread has stopped.
+    Problem:
+      type: object
+      description: RFC 9457 problem details, as produced by the service. `detail` is present only where stated per operation.
+      additionalProperties: false
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          const: about:blank
+        title:
+          type: string
+          description: The HTTP reason phrase, for example `Bad Request`.
+        status:
+          type: integer
+        detail:
+          type: string
+          description: Fixed text only; never echoes the input.
+  responses:
+    BadRequest:
+      description: |
+        Malformed input: a query parameter that fails its pattern or range, an invalid or foreign cursor,
+        a malformed notification id, or a `Last-Event-ID` that is not a notification id.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          examples:
+            badLimit:
+              value:
+                type: about:blank
+                title: Bad Request
+                status: 400
+                detail: limit must be between 1 and 100
+            invalidParameter:
+              value:
+                type: about:blank
+                title: Bad Request
+                status: 400
+            invalidCursor:
+              value:
+                type: about:blank
+                title: Bad Request
+                status: 400
+                detail: invalid cursor
+            malformedId:
+              value:
+                type: about:blank
+                title: Bad Request
+                status: 400
+                detail: malformed notification id
+    Unauthorized:
+      description: Missing, malformed, expired, or otherwise invalid bearer token. No detail.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+        WWW-Authenticate:
+          description: Always `Bearer`.
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Unauthorized
+            status: 401
+    NotFound:
+      description: The id is not in the caller's inbox (another user's id is reported the same way). No detail.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Not Found
+            status: 404
+    MethodNotAllowed:
+      description: The path exists but not for this method. No detail.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+        Allow:
+          description: The methods the path accepts.
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Method Not Allowed
+            status: 405
+    ContentTooLarge:
+      description: The request body is over 64 KB (declared by `Content-Length`, or streamed past the limit). Answered before authentication.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Content Too Large
+            status: 413
+            detail: request body is over 64 KB
+    TooManyRequests:
+      description: The user already has 5 open streams. No Retry-After header.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Too Many Requests
+            status: 429
+            detail: at most 5 open streams per user
+    ServiceUnavailable:
+      description: |
+        Service unavailable. With `Retry-After: 2` the DynamoDB inbox store is unreachable or throttled
+        (detail `the inbox store is unavailable, retry shortly`). Without the header, the service has no
+        inbox or no Users client, or no live hub.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+        Retry-After:
+          required: false
+          description: Present (value `2`) on a store outage.
+          schema:
+            type: string
+            const: "2"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          examples:
+            storeOutage:
+              value:
+                type: about:blank
+                title: Service Unavailable
+                status: 503
+                detail: the inbox store is unavailable, retry shortly
+            notWired:
+              value:
+                type: about:blank
+                title: Service Unavailable
+                status: 503
+    InternalServerError:
+      description: Any other unexpected error. Generic body, no detail.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Internal Server Error
+            status: 500

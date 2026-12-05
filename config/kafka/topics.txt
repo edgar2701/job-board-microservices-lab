@@ -1,0 +1,8 @@
+jobs.events
+jobs.events.dlq
+applications.events
+applications.events.dlq
+users.events
+users.events.dlq
+notifications.events
+notifications.events.dlq

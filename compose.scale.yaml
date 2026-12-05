@@ -1,0 +1,62 @@
+# Second Notifications instance and the nginx upstream that balances to it.
+# Loaded by the scale-* recipes in just/scale.just and by the private _scale-stop (which services-up, services-down and down call first):
+#   docker compose -f compose.yaml -f compose.services.yaml -f compose.scale.yaml --env-file .env --env-file .state/containers.env
+# notifications-b is a literal copy of the `notifications` block of compose.services.yaml, with its own port (8096) and
+# command, because the Dockerfile CMD hard-codes --port 8086 and the app never binds settings.port. It shares the
+# emulator's namespace, so it publishes no port. The anchor is repeated here because YAML anchors do not cross files.
+x-service: &service
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  cap_drop: [ALL]
+  restart: unless-stopped
+
+services:
+  notifications-b:
+    build: { context: ./services/notifications }
+    image: training/notifications:local
+    profiles: [services]
+    network_mode: "service:aws-emulator"
+    mem_limit: 192m
+    <<: *service
+    read_only: true
+    tmpfs: [/tmp]
+    command: ["opentelemetry-instrument", "uvicorn", "notifications.main:build_app", "--factory", "--host", "0.0.0.0", "--port", "8096", "--no-access-log", "--timeout-graceful-shutdown", "5"]
+    environment:
+      PORT: "8096"
+      JWT_PUBLIC_KEY_FILE: /run/jwt/public.pem
+      VALKEY_URL: ${VALKEY_URL:-}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      USERS_URL: http://users:8082
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-}
+      AWS_CA_BUNDLE: /certs/ca.pem
+      OTEL_SERVICE_NAME: notifications
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
+    volumes:
+      - ./.state/jwt/public.pem:/run/jwt/public.pem:ro
+      - ./.state/aws-emulator/ca.pem:/certs/ca.pem:ro
+    depends_on:
+      aws-emulator: { condition: service_started }
+      kafka: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8096/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+  # nginx picks an instance per request (split_clients in the template). Without this file the second upstream
+  # falls back to the first one (compose.yaml), so the unscaled stack is unchanged.
+  nginx:
+    environment:
+      NOTIFICATIONS_UPSTREAM_B: aws-emulator:8096

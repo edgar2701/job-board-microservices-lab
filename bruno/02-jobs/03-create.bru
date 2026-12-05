@@ -1,0 +1,28 @@
+meta {
+  name: Create job (recruiter)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{base}}/jobs/
+  body: json
+  auth: bearer
+}
+
+body:json {
+  {
+    "title": "REPLACE_TITLE",
+    "description": "REPLACE_DESCRIPTION",
+    "company": "REPLACE_COMPANY",
+    "location": "REPLACE_LOCATION"
+  }
+}
+
+auth:bearer {
+  token: {{tokenRecruiter}}
+}
+
+script:post-response {
+  bru.setVar("jobId", res.body.id);
+}

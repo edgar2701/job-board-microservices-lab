@@ -1,0 +1,6 @@
+.git
+bin
+.env*
+.state
+*.pem
+*.log

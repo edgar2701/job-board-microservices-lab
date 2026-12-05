@@ -1,0 +1,15 @@
+meta {
+  name: Get job
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base}}/jobs/{{jobId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}

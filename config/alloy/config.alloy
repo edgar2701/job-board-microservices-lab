@@ -1,0 +1,41 @@
+// Grafana Alloy: reads the Docker logs of the five service containers and pushes them to Loki.
+// The Docker API is reached through /var/run/docker.sock. Mounting it :ro does NOT make the API read-only.
+// Only the label `service` is kept (low cardinality). trace_id and level stay inside the JSON line.
+
+discovery.docker "c" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "5s"
+}
+
+discovery.relabel "svc" {
+  targets = discovery.docker.c.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = "training"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "auth|users|jobs|applications|notifications"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "logs" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.svc.output
+  forward_to = [loki.write.l.receiver]
+}
+
+loki.write "l" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

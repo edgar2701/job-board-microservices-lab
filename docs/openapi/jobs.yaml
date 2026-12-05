@@ -1,0 +1,450 @@
+openapi: 3.1.0
+info:
+  title: Jobs service
+  version: 1.0.0
+  description: |
+    REST API of the Jobs service (Go, port 8083). Recruiters publish and close jobs; any signed-in user
+    (candidate or recruiter) lists open jobs and reads one job by id.
+
+    Conventions that apply to every route (all responses, including 404 and 405):
+    - Errors are `application/problem+json` (RFC 9457 shape, `type` is always `about:blank`). Input is never echoed.
+    - Every response carries `X-Request-Id` (a well-formed incoming id is reused, otherwise one is generated).
+    - Unknown paths answer 404 and a wrong method on a known path answers 405 (with `Allow`), both as problem+json,
+      before any token check.
+    - A declared `Content-Length` over 64 KB is answered 413 before authentication runs. A streamed body over
+      64 KB is answered 413 when the handler reads it.
+    - Authentication is checked before the body is read. The role check (403) also runs before the body is read.
+
+    Authentication: RS256 bearer JWT issued by the Auth service, verified locally with the shared public key.
+    Required claims: `exp`, `iss` = job-board-auth, `aud` = job-board, `sub` (canonical UUID), `role`
+    (`candidate` or `recruiter`). 30 s leeway. Failures are 401 with `WWW-Authenticate: Bearer`.
+
+    The 404 and 405 answers for unknown paths and wrong methods are not repeated per operation. The paths and
+    methods listed below are the only ones the service routes.
+servers:
+  - url: http://127.0.0.1:8083
+    description: Direct, loopback (local run, or the container port published on 127.0.0.1).
+  - url: http://127.0.0.1:8088/jobs
+    description: Through the Nginx gateway, which strips the /jobs prefix. The gateway never routes /metrics.
+security:
+  - bearerAuth: []
+tags:
+  - name: jobs
+    description: Job postings.
+  - name: ops
+    description: Health and metrics. No token.
+paths:
+  /:
+    post:
+      tags: [jobs]
+      operationId: createJob
+      summary: Publish a new open job (recruiter only)
+      description: |
+        Requires a bearer token with `role` = `recruiter`. The owner (`owner_id`) is the token's `sub`; the body
+        cannot set it. Unknown body fields are ignored. Fields are trimmed of surrounding whitespace before
+        validation. Length limits count runes after trimming. Whitespace-only values fail the minimum length.
+        `title`, `company` and `location` allow 1 to 120 characters. `description` allows 1 to 4000 characters.
+        Control characters are rejected in every field, except that `description` may keep newlines and tabs.
+        A missing field or JSON `null` is treated as empty and fails validation (400 with `errors`). A field of
+        another JSON type makes the body malformed: 400 without `errors`.
+        In the same transaction the service writes a `job.created` event to the outbox.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJobRequest'
+      responses:
+        '201':
+          description: The job was created with status `open`.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [jobs]
+      operationId: listOpenJobs
+      summary: List open jobs, newest first (any signed-in role)
+      description: |
+        Returns only jobs whose status is `open`, ordered by `created_at` descending, then `id` descending.
+        Pass `next_cursor` back as `cursor` to get the next page. `next_cursor` is `null` on the last page.
+        The cursor is opaque. Any other value is answered 400.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: One page of open jobs. `items` is an empty array when there are none.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /{id}:
+    get:
+      tags: [jobs]
+      operationId: getJob
+      summary: Read one job by id (any signed-in role)
+      description: |
+        Returns the job whatever its status (open or closed). There is no ownership check: any signed-in user
+        can read any job by id.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: The job.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /{id}/close:
+    post:
+      tags: [jobs]
+      operationId: closeJob
+      summary: Close a job (recruiter and owner only)
+      description: |
+        Requires `role` = `recruiter`, and the caller must be the job's owner (`owner_id` = token `sub`).
+        The request has no body. The row is locked, so concurrent closes run one after the other.
+        Only the first close that finds the job open changes it: it sets `status` to `closed` and `closed_at`
+        once, and writes a `job.closed` outbox event in the same transaction.
+        Closing a job that is already closed returns 200 with the unchanged job and writes no event.
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: The job, with status `closed` (or unchanged when it was already closed).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /health:
+    get:
+      tags: [ops]
+      operationId: getHealth
+      summary: Liveness and database check
+      description: |
+        Pings the database, bounded to 2 s. Answers 200 when the ping succeeds and 503 otherwise. The error text
+        is never returned. Served outside the authentication and the job routes.
+      security: []
+      responses:
+        '200':
+          description: The database answered.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: The database did not answer within 2 s, or the ping failed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /metrics:
+    get:
+      tags: [ops]
+      operationId: getMetrics
+      summary: Prometheus scrape endpoint (loopback only)
+      description: |
+        Prometheus text exposition of the Go and process collectors and the HTTP request families. No token.
+        Route labels use the route template, never the raw path. Requests to `/health` and `/metrics` are not
+        counted. Reached directly on the loopback address only: the Nginx gateway answers 404 for any path that
+        ends in `/metrics`.
+      security: []
+      servers:
+        - url: http://127.0.0.1:8083
+          description: Direct only. Not reachable through the gateway.
+      responses:
+        '200':
+          description: Prometheus text exposition.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            text/plain:
+              schema:
+                type: string
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 JWT from the Auth service. Role claim `candidate` or `recruiter`.
+  headers:
+    RequestId:
+      description: Incoming well-formed id, or a generated UUID.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9._-]{1,128}$'
+  parameters:
+    JobId:
+      name: id
+      in: path
+      required: true
+      description: Canonical lowercase UUID (8-4-4-4-12). Anything else is 400.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size. An integer from 1 to 100. Default 20. Anything else is 400 (leading zeros are accepted).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque value from `next_cursor` of the previous page. Malformed values are 400.
+      schema:
+        type: string
+  schemas:
+    Job:
+      type: object
+      required: [id, owner_id, title, description, company, location, status, created_at, closed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+          description: The recruiter who published the job (token `sub` at creation).
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        company:
+          type: string
+          minLength: 1
+          maxLength: 120
+        location:
+          type: string
+          minLength: 1
+          maxLength: 120
+        status:
+          type: string
+          enum: [open, closed]
+        created_at:
+          type: string
+          format: date-time
+          description: RFC 3339 with the server's UTC offset.
+        closed_at:
+          type: [string, 'null']
+          format: date-time
+          description: Set once, when the job is closed. `null` while open.
+    CreateJobRequest:
+      type: object
+      required: [title, description, company, location]
+      additionalProperties: true
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed, then 1 to 120 characters, no control characters.
+        description:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: Trimmed, then 1 to 4000 characters. Newlines and tabs allowed. No other control characters.
+        company:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed, then 1 to 120 characters, no control characters.
+        location:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Trimmed, then 1 to 120 characters, no control characters.
+    JobList:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Job'
+        next_cursor:
+          type: [string, 'null']
+          description: Pass as `cursor` to get the next page. `null` on the last page.
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          enum: [title, description, company, location]
+        message:
+          type: string
+          description: Fixed text, for example "must be 1 to 120 characters" or "must not contain control characters".
+    Problem:
+      type: object
+      description: application/problem+json body. `errors` is present only for validation failures.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          const: about:blank
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        request_id:
+          type: string
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+  responses:
+    BadRequest:
+      description: |
+        Malformed JSON or a body with trailing data (no `errors`), a `title`, `description`, `company` or
+        `location` that fails validation (with `errors`), a `limit` outside 1 to 100, a malformed query string
+        or cursor, or an `id` that is not a canonical UUID.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: Missing, malformed, expired or invalid bearer token, or a token with an unknown role.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+        WWW-Authenticate:
+          description: Always `Bearer`.
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: |
+        Either the token role is not `recruiter` ("insufficient role for this action"), or the caller is not the
+        owner of the job being closed ("only the owner can close this job"). Both are answered before the body is
+        read or anything is written.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: No job has this id.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PayloadTooLarge:
+      description: The request body exceeds 64 KB (declared, or streamed when read).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: |
+        Unexpected database or server error, or a panic. The detail is always "unexpected error"; the database
+        error text is logged, not returned.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'

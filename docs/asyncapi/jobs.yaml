@@ -1,0 +1,164 @@
+asyncapi: 3.0.0
+info:
+  title: Jobs service events
+  version: 1.0.0
+  description: |
+    Events published by the Jobs service (Go, port 8083) to the `jobs.events` topic.
+
+    Producer only. The service has no Kafka consumer: its only Kafka client is the outbox producer.
+    Events are written in the same database transaction as the job change
+    (transactional outbox) and sent by the relay in `seq` order.
+
+    Delivery is at-least-once: the relay marks a row published only after the broker acknowledges it, and commits
+    afterwards. A crash between those two steps sends the same envelope again. The envelope `id` equals the outbox
+    row id and does not change between retries, so consumers can deduplicate on it.
+
+    Failure policy (as coded): the relay stops at the first failed record of a batch and retries it on the next
+    cycle, with a 2 s backoff after a systemic failure (broker, network). Per-record errors (message too large,
+    invalid or corrupt record) increment `attempts` and `last_error` on the row. The relay never writes to a
+    dead-letter topic and never skips a row, so there is no `.dlq` channel for this service.
+
+    Producer: `Publish` sends the value with the key below and the headers `content-type` and, when the row has a
+    stored traceparent, `traceparent`. Headers are sent in sorted name order.
+servers:
+  kafka:
+    host: 127.0.0.1:9092
+    protocol: kafka
+    description: |
+      Host-side Kafka address (port 9092; inside containers the broker is kafka:19092).
+      Single KRaft broker. Producers use acks=all and idempotent writes.
+defaultContentType: application/json
+channels:
+  jobsEvents:
+    address: jobs.events
+    description: |
+      The events topic of the Jobs service. Name from config (`EVENTS_TOPIC`, default `jobs.events`), listed in
+      config/kafka/topics.txt. Each message is keyed by the job id.
+    messages:
+      jobCreated:
+        $ref: '#/components/messages/JobCreated'
+      jobClosed:
+        $ref: '#/components/messages/JobClosed'
+operations:
+  publishJobEvent:
+    action: send
+    channel:
+      $ref: '#/channels/jobsEvents'
+    summary: Publish job.created and job.closed from the transactional outbox
+    description: |
+      Sent by the outbox relay. Not sent for a request that fails, and not sent when closing a job that is already
+      closed. The producer does not read any topic.
+    messages:
+      - $ref: '#/channels/jobsEvents/messages/jobCreated'
+      - $ref: '#/channels/jobsEvents/messages/jobClosed'
+components:
+  messages:
+    JobCreated:
+      name: job.created
+      title: Job created
+      summary: A recruiter published a new open job (POST /).
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, data]
+            properties:
+              type:
+                const: job.created
+              version:
+                const: 1
+              data:
+                $ref: '#/components/schemas/JobCreatedData'
+      bindings:
+        kafka:
+          key:
+            $ref: '#/components/schemas/JobKey'
+    JobClosed:
+      name: job.closed
+      title: Job closed
+      summary: A job was closed for the first time (POST /{id}/close).
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, data]
+            properties:
+              type:
+                const: job.closed
+              version:
+                const: 1
+              data:
+                $ref: '#/components/schemas/JobClosedData'
+      bindings:
+        kafka:
+          key:
+            $ref: '#/components/schemas/JobKey'
+  schemas:
+    JobKey:
+      type: string
+      format: uuid
+      description: The job id (canonical lowercase UUID). The outbox aggregate id.
+    JobSnapshot:
+      type: object
+      description: |
+        The full job row as the service serializes it, after the
+        change that caused the event.
+      required: [id, owner_id, title, description, company, location, status, created_at, closed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+          description: The recruiter who published the job.
+        title:
+          type: string
+          description: Trimmed. 1 to 120 characters.
+        description:
+          type: string
+          description: Trimmed. 1 to 4000 characters. May contain newlines and tabs.
+        company:
+          type: string
+          description: Trimmed. 1 to 120 characters.
+        location:
+          type: string
+          description: Trimmed. 1 to 120 characters.
+        status:
+          type: string
+          enum: [open, closed]
+        created_at:
+          type: string
+          format: date-time
+          description: Creation time, RFC 3339 with offset.
+        closed_at:
+          type: [string, 'null']
+          format: date-time
+          description: Set once, at the first close. `null` while open.
+    JobCreatedData:
+      allOf:
+        - $ref: '#/components/schemas/JobSnapshot'
+        - type: object
+          properties:
+            status:
+              const: open
+            closed_at:
+              type: 'null'
+    JobClosedData:
+      allOf:
+        - $ref: '#/components/schemas/JobSnapshot'
+        - type: object
+          required: [closed_at]
+          properties:
+            status:
+              const: closed
+            closed_at:
+              type: string
+              format: date-time
+              description: Time of the first close (database clock, set by the UPDATE).

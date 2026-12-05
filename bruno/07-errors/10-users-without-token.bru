@@ -1,0 +1,24 @@
+meta {
+  name: Users without token: 401
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{base}}/users/
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "email": "{{candidateEmail}}",
+    "display_name": "No token"
+  }
+}
+
+tests {
+  test("responds 401", function() {
+    expect(res.status).to.equal(401);
+  });
+}

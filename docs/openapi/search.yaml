@@ -1,0 +1,309 @@
+openapi: 3.1.0
+info:
+  title: Job Board Search API
+  version: 1.0.0
+  description: >-
+    Full-text search over open jobs (Go, port 8085). The index is fed by the search service's own consumer of
+    jobs.events; this API only reads it. Both roles (candidate and recruiter) may search, and every open job is
+    visible to both: there is no ownership check.
+
+
+    Errors are application/problem+json (RFC 9457 shape, type always about:blank) and carry X-Request-Id. Responses
+    that the router produces before any handler runs, and that are not listed per operation, are: 404 for an unknown
+    path ("no route matches this request"), 405 for a method other than GET on "/" (with an Allow header set by the
+    router), 500 from panic recovery ("unexpected error"), and 413 for any request whose declared Content-Length
+    exceeds 64 KB (checked before authentication, on every route).
+
+
+    Behind the gateway the service is served under /search; the gateway strips that prefix and redirects /search to
+    /search/.
+servers:
+  - url: http://127.0.0.1:8085
+    description: Direct (local run, bound to 127.0.0.1)
+  - url: http://127.0.0.1:8088/search
+    description: Through the Nginx gateway (strips the /search prefix; bodies above 10 MB get nginx's own non-problem+json 413)
+tags:
+  - name: search
+    description: Search open jobs
+  - name: ops
+    description: Liveness and readiness of the service
+paths:
+  /:
+    get:
+      tags: [search]
+      operationId: searchOpenJobs
+      summary: Search open jobs by text
+      description: >-
+        Returns one page of open jobs (status open) ranked by Postgres ts_rank_cd over the English full-text index of
+        title, description, company and location. The q value is parsed by websearch_to_tsquery, so quoted phrases,
+        OR and a leading minus are understood. Ordering: score descending, created_at descending, id descending.
+        Closed jobs are never returned. Any role may call it.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: >-
+            Search text. Leading and trailing whitespace is trimmed first. After trimming it must be 1 to 200
+            characters (characters are runes) with no control characters (C0, DEL and C1), and valid UTF-8. A value
+            that is only whitespace is refused with 400.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+          example: backend engineer
+        - name: location
+          in: query
+          required: false
+          description: >-
+            Optional exact location filter, compared case-insensitively with the job location. Trimmed first; an empty
+            value means no filter. At most 120 characters after trimming, no control characters.
+          schema:
+            type: string
+            maxLength: 120
+          example: Madrid
+        - name: limit
+          in: query
+          required: false
+          description: Page size. Must be an integer from 1 to 50. Passing the parameter with an empty value is a 400.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: offset
+          in: query
+          required: false
+          description: Number of hits to skip. Must be an integer from 0 to 1000.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 1000
+            default: 0
+      responses:
+        '200':
+          description: One page of matching open jobs. Items may be an empty array.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobSearchPage'
+              example:
+                items:
+                  - id: 3f1c2a9e-6b0d-4c7e-9a51-2d8e4b7f0a10
+                    title: Backend engineer (Go)
+                    company: Example Co
+                    location: Madrid
+                    created_at: '2026-11-20T09:15:00Z'
+                    score: 0.6079271
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '503':
+          $ref: '#/components/responses/Problem503'
+  /health:
+    get:
+      tags: [ops]
+      operationId: getHealth
+      summary: Liveness and readiness
+      description: >-
+        200 when the Kafka consume loop is running and a Postgres ping succeeds within 2 seconds, otherwise 503. This
+        route needs no token. Its body is plain JSON, not problem+json, and it never includes the error text.
+      security: []
+      responses:
+        '200':
+          description: The consume loop is running and the database answers.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+              example:
+                status: ok
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '503':
+          description: The consume loop has stopped, or the database ping failed or took more than 2 seconds.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+              example:
+                status: unavailable
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        RS256 JWT issued by the Auth service . Required claims: exp, iss
+        "job-board-auth", aud "job-board", sub as a canonical lowercase UUID, role "candidate" or "recruiter". A
+        30-second leeway applies to exp. Any other token, or none, gets 401.
+  headers:
+    XRequestId:
+      description: Reuses a well-formed inbound X-Request-Id (1 to 128 characters of A-Z a-z 0-9 . _ -), otherwise a new UUID. Echoed on every response.
+      schema:
+        type: string
+  schemas:
+    Problem:
+      type: object
+      description: application/problem+json body. No stack traces, no secrets and no echo of input.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          const: about:blank
+        title:
+          type: string
+          examples: [Bad Request]
+        status:
+          type: integer
+          examples: [400]
+        detail:
+          type: string
+          description: Fixed message chosen by the service.
+        request_id:
+          type: string
+          description: The request id, also sent in the X-Request-Id header.
+        errors:
+          type: array
+          description: Present only on 400 for invalid query parameters.
+          items:
+            $ref: '#/components/schemas/FieldError'
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          enum: [q, location, limit, offset]
+          description: Name of the query parameter that failed.
+        message:
+          type: string
+          description: Fixed message; the input is never echoed.
+    JobSearchPage:
+      type: object
+      required: [items, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/JobSearchItem'
+        limit:
+          type: integer
+          description: The page size used (the parsed limit or its default of 20).
+        offset:
+          type: integer
+          description: The offset used (the parsed offset or its default of 0).
+    JobSearchItem:
+      type: object
+      description: One open job. The description, owner and status are not returned.
+      required: [id, title, company, location, created_at, score]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        company:
+          type: string
+        location:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+          description: RFC 3339 instant read from a Postgres timestamptz column. The producer's original offset is not stored.
+        score:
+          type: number
+          format: double
+          description: ts_rank_cd relevance. Higher ranks first; not comparable across different queries.
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+  responses:
+    Problem400:
+      description: Invalid query parameter. The errors array names the first field that failed.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: invalid query parameters
+            request_id: 0b8c1f7e-2d4a-4e9b-8f3a-6c5d7e9f1a2b
+            errors:
+              - field: limit
+                message: limit must be an integer from 1 to 50
+    Problem401:
+      description: Missing, malformed, expired, wrongly signed or otherwise invalid bearer token.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        WWW-Authenticate:
+          description: Always "Bearer".
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unauthorized
+            status: 401
+            detail: a valid bearer token is required
+            request_id: 0b8c1f7e-2d4a-4e9b-8f3a-6c5d7e9f1a2b
+    Problem413:
+      description: The declared Content-Length is above 64 KB. Answered before authentication runs.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Payload Too Large
+            status: 413
+            detail: request body exceeds 64 KB
+            request_id: 0b8c1f7e-2d4a-4e9b-8f3a-6c5d7e9f1a2b
+    Problem503:
+      description: The search query failed (for example the database is down). The message is fixed and generic.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Service Unavailable
+            status: 503
+            detail: search is temporarily unavailable
+            request_id: 0b8c1f7e-2d4a-4e9b-8f3a-6c5d7e9f1a2b

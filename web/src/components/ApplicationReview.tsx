@@ -1,0 +1,226 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '../lib/api';
+import type { Application, Job, PublicUser } from '../lib/types';
+import { useSession } from '../state/session';
+
+export interface ApplicationReviewProps {
+  applicationId: string;
+  onClose(): void;
+}
+
+// The applicant and the job are looked up on their own: a failure here shows a fallback and never blocks Accept or Reject.
+type Lookup<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'missing' } | { state: 'failed' };
+
+// 404 means nothing is stored under that id; any other failure is a failed lookup.
+function lookupFailure<T>(error: unknown): Lookup<T> {
+  return error instanceof ApiError && error.status === 404 ? { state: 'missing' } : { state: 'failed' };
+}
+
+// The Problem detail when there is one, else the title; status 0 means no answer from the server.
+function errorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 0) return 'No connection to the server';
+    return error.detail !== '' ? error.detail : error.title;
+  }
+  return 'The request could not be completed';
+}
+
+// Every value is plain text: React escapes it, so a name or title with markup shows literally.
+function ApplicantLine({ applicant }: { applicant: Lookup<PublicUser> }) {
+  switch (applicant.state) {
+    case 'loading':
+      return <p className="applicant-line">Loading applicant…</p>;
+    case 'ready':
+      return (
+        <div className="applicant-line">
+          <p className="applicant-name">{applicant.value.display_name}</p>
+          {applicant.value.bio !== null && <p className="applicant-bio">{applicant.value.bio}</p>}
+        </div>
+      );
+    case 'missing':
+      return <p className="applicant-line">No profile for this applicant yet.</p>;
+    case 'failed':
+      return <p className="applicant-line">The applicant&apos;s profile could not be loaded.</p>;
+  }
+}
+
+function JobLine({ job }: { job: Lookup<Job> }) {
+  switch (job.state) {
+    case 'loading':
+      return <p className="job-line">Loading job…</p>;
+    case 'ready':
+      return <p className="job-line">{`Job: ${job.value.title}`}</p>;
+    case 'missing':
+      return <p className="job-line">The job was not found.</p>;
+    case 'failed':
+      return <p className="job-line">The job could not be loaded.</p>;
+  }
+}
+
+export function ApplicationReview(props: ApplicationReviewProps) {
+  const { applicationId, onClose } = props;
+  const { api } = useSession();
+  const [application, setApplication] = useState<Application | null>(null);
+  const [applicant, setApplicant] = useState<Lookup<PublicUser>>({ state: 'loading' });
+  const [job, setJob] = useState<Lookup<Job>>({ state: 'loading' });
+  const [error, setError] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState(false);
+  const status = application?.status ?? null;
+  // Every load and every application id bumps the generation: an answer of an older one is ignored.
+  const generation = useRef(0);
+  // A ref, not only `deciding`: two clicks in one tick must send one request.
+  const inFlight = useRef(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // The profile and the job title follow the same generation rule as the application itself.
+  const loadDetails = useCallback(
+    (mine: number, found: Application): void => {
+      Promise.resolve()
+        .then(() => api.getUser(found.candidate_id))
+        .then(
+          (user) => {
+            if (mine !== generation.current) return;
+            setApplicant({ state: 'ready', value: user });
+          },
+          (caught: unknown) => {
+            if (mine !== generation.current) return;
+            setApplicant(lookupFailure(caught));
+          },
+        );
+      Promise.resolve()
+        .then(() => api.getJob(found.job_id))
+        .then(
+          (answer) => {
+            if (mine !== generation.current) return;
+            setJob({ state: 'ready', value: answer });
+          },
+          (caught: unknown) => {
+            if (mine !== generation.current) return;
+            setJob(lookupFailure(caught));
+          },
+        );
+    },
+    [api],
+  );
+
+  // Used after a 409 only: the status changed under us, the applicant and the job are the same.
+  const refreshStatus = useCallback(
+    (mine: number): void => {
+      Promise.resolve()
+        .then(() => api.getApplication(applicationId))
+        .then(
+          (answer) => {
+            if (mine !== generation.current) return;
+            setApplication(answer);
+          },
+          (caught: unknown) => {
+            if (mine !== generation.current) return;
+            setError(errorText(caught));
+          },
+        );
+    },
+    [api, applicationId],
+  );
+
+  useEffect(() => {
+    const mine = ++generation.current;
+    inFlight.current = false;
+    setApplication(null);
+    setApplicant({ state: 'loading' });
+    setJob({ state: 'loading' });
+    setError(null);
+    setDeciding(false);
+    Promise.resolve()
+      .then(() => api.getApplication(applicationId))
+      .then(
+        (answer) => {
+          if (mine !== generation.current) return;
+          setApplication(answer);
+          loadDetails(mine, answer);
+        },
+        (caught: unknown) => {
+          if (mine !== generation.current) return;
+          setError(errorText(caught));
+        },
+      );
+    return () => {
+      generation.current += 1;
+      inFlight.current = false;
+    };
+  }, [api, applicationId, loadDetails]);
+
+  // Focus moves to the heading when the review is shown.
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
+  function decide(decision: 'accepted' | 'rejected'): void {
+    if (inFlight.current || status !== 'submitted') return;
+    inFlight.current = true;
+    const mine = generation.current;
+    setDeciding(true);
+    setError(null);
+    Promise.resolve()
+      .then(() => api.decide(applicationId, decision))
+      .then(
+        (answer) => {
+          if (mine !== generation.current) return;
+          inFlight.current = false;
+          setDeciding(false);
+          setApplication(answer);
+        },
+        (caught: unknown) => {
+          if (mine !== generation.current) return;
+          inFlight.current = false;
+          setDeciding(false);
+          setError(errorText(caught));
+          // A 409 means the status changed under us: reload it so the real status shows.
+          if (caught instanceof ApiError && caught.status === 409) refreshStatus(mine);
+        },
+      );
+  }
+
+  return (
+    <section className="application-review panel-enter" aria-busy={status === null && error === null}>
+      <h2 ref={headingRef} tabIndex={-1}>
+        Review application
+      </h2>
+      {error !== null && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
+      {status === null && error === null && (
+        <>
+          <p className="visually-hidden">Loading…</p>
+          <div className="skeleton-list" aria-hidden="true">
+            <div className="skeleton-line skeleton-line-meta" />
+          </div>
+        </>
+      )}
+      {status !== null && <p className={`status-pill status-pill-${status}`}>{`Status: ${status}`}</p>}
+      {status !== null && (
+        <div className="review-details">
+          <JobLine job={job} />
+          <ApplicantLine applicant={applicant} />
+        </div>
+      )}
+      <div className="review-actions">
+        <button type="button" onClick={() => decide('accepted')} disabled={status !== 'submitted' || deciding}>
+          Accept
+        </button>
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => decide('rejected')}
+          disabled={status !== 'submitted' || deciding}
+        >
+          Reject
+        </button>
+        <button type="button" className="btn-ghost" onClick={() => onClose()}>
+          Close
+        </button>
+      </div>
+    </section>
+  );
+}

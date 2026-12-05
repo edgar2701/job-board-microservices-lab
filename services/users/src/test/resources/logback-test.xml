@@ -1,0 +1,19 @@
+<configuration>
+  <!-- Unit tests stay quiet. Failures are reported by Gradle, not by these logs. -->
+  <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%level %logger{0} %msg%n</pattern>
+    </encoder>
+  </appender>
+
+  <!-- Tests that drive the error paths on purpose (500 without stack trace, dead Valkey, RESP3 notice). -->
+  <logger name="jobboard.users.problems" level="OFF"/>
+  <logger name="jobboard.users.cache" level="ERROR"/>
+  <logger name="redis.clients" level="ERROR"/>
+  <!-- Access log lines: silent here. ApplicationTest attaches its own appender to this logger for one request. -->
+  <logger name="jobboard.users.access" level="INFO" additivity="false"/>
+
+  <root level="WARN">
+    <appender-ref ref="STDOUT"/>
+  </root>
+</configuration>

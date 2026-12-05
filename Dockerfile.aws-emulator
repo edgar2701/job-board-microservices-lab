@@ -1,0 +1,10 @@
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
+ADD https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-aarch64.rpm /tmp/aws-emulator.rpm
+# The 'latest' URL moves. Fail the build unless the RPM is the one whose signature was checked (see docs/aws-emulator-notes.md).
+# To update on purpose: download the new RPM, verify its .sig with the vendor key, and replace the hash below.
+RUN echo "fc62bf698142278d002e4e2ee75c095055551eb16201e3d7b5b9e9f5fa0567db  /tmp/aws-emulator.rpm" | sha256sum -c - \
+    && rpm -i /tmp/aws-emulator.rpm && rm /tmp/aws-emulator.rpm \
+    && mkdir -p /home/emulator && chown 1000 /home/emulator
+USER 1000
+ENV HOME=/home/emulator EMULATOR_BIND_ADDRESS=0.0.0.0
+ENTRYPOINT ["aws-emulator"]

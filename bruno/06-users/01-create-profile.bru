@@ -1,0 +1,36 @@
+meta {
+  name: Create profile (candidate)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{base}}/users/
+  body: json
+  auth: bearer
+}
+
+body:json {
+  {
+    "email": "{{candidateEmail}}",
+    "display_name": "Test candidate"
+  }
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}
+
+script:post-response {
+  bru.setVar("candidateUserId", res.body.id);
+}
+
+tests {
+  test("responds 201", function() {
+    expect(res.status).to.equal(201);
+  });
+}
+
+docs {
+  Creates the profile with the id from the token (sub). If the account already has a profile, it responds with an error: this is not a collection failure.
+}

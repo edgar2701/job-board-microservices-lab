@@ -1,0 +1,350 @@
+asyncapi: 3.0.0
+info:
+  title: Applications service (Kafka)
+  version: 1.0.0
+  description: >-
+    The Applications service (Java, port 8084) publishes application.* events to applications.events from its outbox
+    relay, and consumes jobs.events (group applications.jobs) to keep a local replica of job owners and status. A record
+    it cannot apply goes to jobs.events.dlq. Envelope and headers are defined in ./common.yaml.
+
+    Publishing: every application write adds one outbox row in the same transaction. A polling relay (advisory lock
+    7004, batches of 50, seq order, acks=all, idempotent producer) publishes the row as the envelope value, keyed by the
+    application id. The envelope id equals the outbox row id, so a retried publish carries the same id. Types:
+    application.submitted (apply), application.withdrawn (withdraw), application.accepted and application.rejected
+    (decide). A repeated withdraw or decision that changes nothing writes no event.
+
+    Consuming: the listener reads values as raw bytes and decodes them itself (strict UTF-8, one JSON object, no
+    trailing tokens). Offsets are committed by hand after the processor returns. The processor is idempotent on the
+    envelope id (processed_events, same transaction as the effect). Unknown types are skipped and acknowledged.
+    Failures: an infrastructure outage (database or socket unavailable) retries without end (1 s doubling to 30 s) and
+    never reaches the DLQ; a poison record goes to the DLQ at once; any other record failure retries 3 times (200 ms,
+    1 s, 5 s) and then goes to the DLQ. A failed DLQ publish blocks the partition; the offset is not skipped.
+defaultContentType: application/json
+servers:
+  kafka:
+    host: 127.0.0.1:9092
+    protocol: kafka
+    description: >-
+      The host-side listener of the local single-broker Kafka (port 9092 on the host; kafka:19092 inside
+      containers).
+channels:
+  applicationsEvents:
+    address: applications.events
+    description: Application state changes, published by the outbox relay. Key = application id.
+    messages:
+      applicationSubmitted:
+        $ref: '#/components/messages/applicationSubmitted'
+      applicationWithdrawn:
+        $ref: '#/components/messages/applicationWithdrawn'
+      applicationAccepted:
+        $ref: '#/components/messages/applicationAccepted'
+      applicationRejected:
+        $ref: '#/components/messages/applicationRejected'
+  jobsEvents:
+    address: jobs.events
+    description: Job events from the Jobs service. This service reads job.created and job.closed only.
+    messages:
+      jobCreated:
+        $ref: '#/components/messages/jobCreated'
+      jobClosed:
+        $ref: '#/components/messages/jobClosed'
+  jobsEventsDlq:
+    address: jobs.events.dlq
+    description: Dead letters of jobs.events written by this service's consumer. The producer picks the partition.
+    messages:
+      deadLetter:
+        $ref: '#/components/messages/deadLetter'
+operations:
+  publishApplicationEvents:
+    action: send
+    channel:
+      $ref: '#/channels/applicationsEvents'
+    summary: Publish application.* events (outbox relay)
+    description: >-
+      Sent by the outbox relay thread, one row at a time in seq order, after the database row exists. Delivery is
+      at-least-once: a row whose publish fails is retried with the same envelope id, so consumers must deduplicate on
+      the envelope id. Per-record errors (too large, serialization) count an attempt in outbox.attempts and do not stop
+      the relay; broker or network errors do not count and back off.
+    messages:
+      - $ref: '#/channels/applicationsEvents/messages/applicationSubmitted'
+      - $ref: '#/channels/applicationsEvents/messages/applicationWithdrawn'
+      - $ref: '#/channels/applicationsEvents/messages/applicationAccepted'
+      - $ref: '#/channels/applicationsEvents/messages/applicationRejected'
+  consumeJobEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/jobsEvents'
+    summary: Apply job.created and job.closed to the local replica (known_jobs)
+    description: >-
+      Consumer group applications.jobs, auto.offset.reset earliest, enable.auto.commit false, manual acknowledgement
+      after the processor returns. Only job.created and job.closed change state. job.created inserts the job as open and
+      never reopens a known job. job.closed sets the job closed; an unseen job is inserted as closed. The stored status
+      comes from the type, not from data.status (data.status is validated but not stored). Any other type is skipped and
+      acknowledged with no write, but only after the envelope checks pass; a broken envelope is poison whatever its type.
+      Consumed ids must be lowercase canonical UUIDs. A repeated envelope id writes nothing and is acknowledged. Poison records (see the
+      message descriptions) go to jobs.events.dlq at once.
+    bindings:
+      kafka:
+        groupId:
+          type: string
+          const: applications.jobs
+    messages:
+      - $ref: '#/channels/jobsEvents/messages/jobCreated'
+      - $ref: '#/channels/jobsEvents/messages/jobClosed'
+  publishDeadLetters:
+    action: send
+    channel:
+      $ref: '#/channels/jobsEventsDlq'
+    summary: Dead-letter a jobs.events record that cannot be applied
+    description: >-
+      Written by the DeadLetterPublishingRecoverer after the retries (or at once for poison). The value is the original
+      record bytes, unchanged. Only five x-* headers are written by the recoverer (see DeadLetterHeaders); the Spring
+      kafka_dlt-* headers are excluded. Outage failures never reach this topic.
+    messages:
+      - $ref: '#/channels/jobsEventsDlq/messages/deadLetter'
+components:
+  schemas:
+    ApplicationSnapshot:
+      type: object
+      description: >-
+        The application as the API shows it, and the data of every application.* event. Timestamps are UTC ISO-8601 with Z.
+      required: [id, job_id, candidate_id, recruiter_id, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Application id (the aggregate id, also the record key).
+        job_id:
+          type: string
+          format: uuid
+        candidate_id:
+          type: string
+          format: uuid
+        recruiter_id:
+          type: string
+          format: uuid
+          description: The job owner, copied from the job replica at apply time.
+        status:
+          type: string
+          enum: [submitted, accepted, rejected, withdrawn]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    JobSnapshotConsumed:
+      type: object
+      description: >-
+        The fields of a Jobs snapshot this service reads. Other fields in data are ignored. Jobs publishes the full job
+        snapshot; only these three are used.
+      required: [id, owner_id, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Job id. Must equal the record key, or the record is poison.
+        owner_id:
+          type: string
+          format: uuid
+          description: The recruiter who owns the job. Stored as known_jobs.owner_id; used as recruiter_id on new applications.
+        status:
+          type: string
+          enum: [open, closed]
+          description: >-
+            Validated only: any other value is poison. The stored status comes from the message type (job.created stores
+            open, job.closed stores closed).
+  messages:
+    applicationSubmitted:
+      name: application.submitted
+      title: Application submitted
+      summary: A candidate applied to an open job. Written by POST /.
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, data]
+            properties:
+              type:
+                const: application.submitted
+              version:
+                const: 1
+              data:
+                allOf:
+                  - $ref: '#/components/schemas/ApplicationSnapshot'
+                  - properties:
+                      status:
+                        const: submitted
+      bindings:
+        kafka:
+          key:
+            type: string
+            format: uuid
+            description: Application id.
+    applicationWithdrawn:
+      name: application.withdrawn
+      title: Application withdrawn
+      summary: The candidate withdrew a submitted application. Written by POST /{id}/withdraw when the status changes.
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, data]
+            properties:
+              type:
+                const: application.withdrawn
+              version:
+                const: 1
+              data:
+                allOf:
+                  - $ref: '#/components/schemas/ApplicationSnapshot'
+                  - properties:
+                      status:
+                        const: withdrawn
+      bindings:
+        kafka:
+          key:
+            type: string
+            format: uuid
+            description: Application id.
+    applicationAccepted:
+      name: application.accepted
+      title: Application accepted
+      summary: The recruiter accepted a submitted application. Written by POST /{id}/decision.
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, data]
+            properties:
+              type:
+                const: application.accepted
+              version:
+                const: 1
+              data:
+                allOf:
+                  - $ref: '#/components/schemas/ApplicationSnapshot'
+                  - properties:
+                      status:
+                        const: accepted
+      bindings:
+        kafka:
+          key:
+            type: string
+            format: uuid
+            description: Application id.
+    applicationRejected:
+      name: application.rejected
+      title: Application rejected
+      summary: The recruiter rejected a submitted application. Written by POST /{id}/decision.
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, data]
+            properties:
+              type:
+                const: application.rejected
+              version:
+                const: 1
+              data:
+                allOf:
+                  - $ref: '#/components/schemas/ApplicationSnapshot'
+                  - properties:
+                      status:
+                        const: rejected
+      bindings:
+        kafka:
+          key:
+            type: string
+            format: uuid
+            description: Application id.
+    jobCreated:
+      name: job.created
+      title: Job created (consumed)
+      summary: >-
+        A job was created. Inserts the job into known_jobs as open; a job already known is not changed. Other types on
+        jobs.events are skipped.
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, occurred_at, trace_id, data]
+            description: >-
+              trace_id must be present as a key (null is allowed); a missing key is poison. version must be 1 (below 1
+              or above 1 is poison). data must be an object with a valid id, owner_id and status.
+            properties:
+              type:
+                const: job.created
+              version:
+                const: 1
+              data:
+                $ref: '#/components/schemas/JobSnapshotConsumed'
+      bindings:
+        kafka:
+          key:
+            type: string
+            format: uuid
+            description: Must equal data.id, or the record is poison.
+    jobClosed:
+      name: job.closed
+      title: Job closed (consumed)
+      summary: >-
+        A job was closed. Sets known_jobs.status to closed; closed never reverts to open. An unseen job is inserted as
+        closed with data.owner_id. Applications to a closed job are refused with 409 by the API.
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/EventHeaders'
+      payload:
+        allOf:
+          - $ref: './common.yaml#/components/schemas/Envelope'
+          - type: object
+            required: [type, version, occurred_at, trace_id, data]
+            description: >-
+              Same envelope rules as job.created: trace_id key present, version 1, data as JobSnapshotConsumed.
+            properties:
+              type:
+                const: job.closed
+              version:
+                const: 1
+              data:
+                $ref: '#/components/schemas/JobSnapshotConsumed'
+      bindings:
+        kafka:
+          key:
+            type: string
+            format: uuid
+            description: Must equal data.id, or the record is poison.
+    deadLetter:
+      name: jobs.events dead letter
+      title: Dead letter of jobs.events
+      summary: >-
+        The original record that could not be applied. Key and value are copied unchanged. x-attempts is 1 for poison
+        and for Spring's fatal defaults, and 4 for a record failure whose three retries were exhausted.
+      contentType: application/json
+      headers:
+        $ref: './common.yaml#/components/schemas/DeadLetterHeaders'
+      payload:
+        description: >-
+          The original value bytes, unchanged. Not validated: it may be invalid UTF-8, invalid JSON, a non-object, or a
+          jobs envelope that failed a rule in the consumed-message descriptions above. Usually a jobs.events envelope.
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The original record key, unchanged.

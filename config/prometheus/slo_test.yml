@@ -1,0 +1,71 @@
+evaluation_interval: 15s
+
+rule_files:
+  - rules/slo.yml
+
+tests:
+  # (a) Jobs: 10 percent 5xx. Pending from the first evaluation, firing after the 1m `for`.
+  - name: jobs 10 percent 5xx fires after the for duration
+    interval: 15s
+    input_series:
+      - series: 'http_server_requests_total{job="jobs",status="200"}'
+        values: '0+90x40'
+      - series: 'http_server_requests_total{job="jobs",status="500"}'
+        values: '0+10x40'
+    promql_expr_test:
+      - expr: round(service:http_error_ratio:rate5m{service="jobs"}, 0.001)
+        eval_time: 2m
+        exp_samples:
+          - labels: '{service="jobs"}'
+            value: 0.1
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: ServiceErrorBudgetBurn
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: ServiceErrorBudgetBurn
+        exp_alerts:
+          - exp_labels:
+              service: jobs
+              severity: page
+            exp_annotations:
+              summary: "5 percent errors against a 1 percent budget (burn rate 5)"
+
+  # (b) Applications: 0.5 percent 5xx, under the 5 percent threshold: no alert.
+  - name: applications 0.5 percent 5xx does not fire
+    interval: 15s
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="applications",status="200"}'
+        values: '0+199x40'
+      - series: 'http_server_requests_seconds_count{job="applications",status="500"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ServiceErrorBudgetBurn
+        exp_alerts: []
+
+  # (c) No traffic at all: no series, no alert.
+  - name: no input series gives no ratio and no alert
+    interval: 15s
+    input_series: []
+    promql_expr_test:
+      - expr: service:http_error_ratio:rate5m
+        eval_time: 7m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ServiceErrorBudgetBurn
+        exp_alerts: []
+
+  # (d) Traffic series exist but never move (0/0 gives NaN): the alert must not fire.
+  - name: flat counters give NaN and no alert
+    interval: 15s
+    input_series:
+      - series: 'http_server_requests_total{job="jobs",status="200"}'
+        values: '0x40'
+      - series: 'http_server_requests_total{job="jobs",status="500"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ServiceErrorBudgetBurn
+        exp_alerts: []

@@ -1,0 +1,19 @@
+Job Board microservices lab
+Copyright (c) 2026 edgar2701
+
+This project is licensed under the MIT License (see LICENSE).
+
+Third-party components are used under their own licences. The project does not copy their source code, and they are obtained from their official registries when the lab is built.
+
+Gradle wrapper (services/applications/gradlew, gradlew.bat, services/users/gradlew, gradlew.bat, gradle/wrapper/gradle-wrapper.jar)
+  Licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+  Copyright (c) the Gradle project authors.
+
+Apache License 2.0 components are used for, among others, Kafka, Spring Boot, Ktor, OpenTelemetry, Micrometer, Flyway (flyway-core under Apache-2.0, per its repository LICENSE), TypeScript and the Go and Python libraries listed in their manifests.
+BSD and MIT components are used for PostgreSQL JDBC, Jedis, React, Vite, Vitest and others.
+psycopg is licensed under LGPL-3.0; it is used as an unmodified library.
+logback-classic is used under the Eclipse Public License 1.0.
+
+Container images are built or pulled locally by the user from upstream sources. This repository does not contain or distribute them. Grafana and Loki are licensed under AGPL-3.0; they run locally and are not modified here.
+
+AWS Emulator: the emulator code is published under CC0 1.0 by its vendor. This repository does not contain the RPM. The Dockerfile downloads it from the vendor and checks its SHA256.

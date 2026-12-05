@@ -1,0 +1,19 @@
+meta {
+  name: Register account (once)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{base}}/auth/register
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "email": "{{newEmail}}",
+    "password": "{{seedPassword}}",
+    "role": "recruiter"
+  }
+}

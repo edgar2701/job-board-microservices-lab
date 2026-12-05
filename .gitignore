@@ -1,0 +1,27 @@
+.env
+.env.*
+!.env.example
+.state/
+*.pem
+*.log
+.DS_Store
+services/users/build/
+services/users/.gradle/
+services/users/.kotlin/
+services/auth/.venv/
+services/notifications/.venv/
+__pycache__/
+.pytest_cache/
+services/jobs/bin/
+services/search/bin/
+
+services/applications/build/
+services/applications/.gradle/
+services/applications/.kotlin/
+
+web/node_modules/
+web/dist/
+
+
+# Playwright MCP snapshots and console logs (local tool output)
+.playwright-mcp/

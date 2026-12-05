@@ -1,0 +1,38 @@
+# Auth service notes
+
+## Run and test
+
+- Setup: `just db-role auth && just jwt-dev-keys` (role `auth_svc`; the shared key pair is in `.state/jwt`).
+- Run: `just auth-run` (`127.0.0.1:8081`, JSON logs, traces to Jaeger as service `auth`).
+- Test: `just auth-test` (default tier: no Docker, no running service). `just auth-test-integration` runs the integration tier (Testcontainers Postgres; needs Docker).
+
+## Demo
+
+`just auth-demo` needs `just auth-run` and `just users-run` to be running. It registers a random `@example.com` recruiter, logs in, creates the Users profile with the token and reads it back. It prints each status and never prints a password. Each run creates new users.
+
+## Endpoints (root paths; the gateway strips `/auth/`)
+
+- `POST /register` `{email, password, role}` → 201 `{id, email, role}`; 409 when the email exists (any case); 400 for bad input.
+- `POST /login` `{email, password}` → 200 `{access_token, token_type, expires_in: 3600}`; 401 with one body for unknown email and wrong password; 429 with `Retry-After` once an email has 5 attempts from one client IP within 15 minutes.
+- `GET /health` → 200 `{"status":"up"}` or 503 `{"status":"down"}` (ping bounded to 2 s).
+
+## Login throttle
+
+- Every login attempt counts, successful or not. The counter is per (email, client IP) and its window starts at the first attempt.
+- A successful login clears the counter.
+- The throttle is checked before any database or password-hash work.
+- Client IP is the direct TCP peer address. `X-Forwarded-For` is not read.
+
+## Token
+
+RS256, signed with `.state/jwt/private.pem`. Claims: `iss=job-board-auth`, `aud=job-board`, `sub` (canonical lowercase UUID), `role` (`candidate` or `recruiter`), `iat`, `exp = iat + 3600`, `jti`. Users verifies it with `.state/jwt/public.pem` (`just users-run`).
+
+## Limits
+
+- Behind the gateway every client shares nginx's address, so in practice the login throttle is per email.
+- Valkey errors fail open: login still works and a WARN is logged. Availability is preferred over lockout.
+- Registration is not throttled. Its 409 reveals whether an email exists; this is accepted.
+- Unknown email and wrong password return the same 401, and both perform one password-hash check.
+- No refresh tokens, no logout or revocation (a token lives one hour), no JWKS or `kid`, no events published by Auth.
+- A key change needs a restart of Auth and Users.
+- Auth does not create the Users profile; the client calls Users `POST /` with the token.

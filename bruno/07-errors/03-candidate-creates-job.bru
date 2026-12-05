@@ -1,0 +1,34 @@
+meta {
+  name: Candidate creates job: 403
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{base}}/jobs/
+  body: json
+  auth: bearer
+}
+
+body:json {
+  {
+    "title": "Test",
+    "description": "Test",
+    "company": "Test",
+    "location": "Test"
+  }
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}
+
+tests {
+  test("responds 403", function() {
+    expect(res.status).to.equal(403);
+  });
+}
+
+docs {
+  Only the recruiter publishes jobs. Nothing is written if it responds 403.
+}

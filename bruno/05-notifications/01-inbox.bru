@@ -1,0 +1,15 @@
+meta {
+  name: Inbox
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base}}/notifications/?limit=20
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}

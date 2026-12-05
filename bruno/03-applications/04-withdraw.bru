@@ -1,0 +1,15 @@
+meta {
+  name: Withdraw (final)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{base}}/applications/{{applicationId}}/withdraw
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}

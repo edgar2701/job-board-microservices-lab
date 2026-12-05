@@ -1,0 +1,514 @@
+openapi: 3.1.0
+info:
+  title: Applications service
+  version: 1.0.0
+  description: >-
+    Applications (Java, Spring Boot, port 8084). Candidates apply to open jobs, withdraw their own applications and
+    read them; recruiters accept or reject applications to their own jobs. Every write also writes an outbox row that
+    is published to applications.events (see docs/asyncapi/applications.yaml).
+
+    Auth: every route except GET /health and GET /metrics needs a bearer JWT (RS256, iss job-board-auth, aud job-board,
+    sub a canonical UUID, role candidate or recruiter). Role gating is checked before the body is read (403). Ownership
+    is checked in the service: a caller who is not a participant gets 404, never 403, so existence is not revealed.
+
+    Errors: every error answer is application/problem+json with title, status and detail (type is optional and omitted
+    for most answers). Details are fixed texts that never echo input. Unknown paths answer 404 and an unsupported method
+    on a known path answers 405, both after authentication. Request bodies over 64 KB answer 413 on every route.
+    Unknown JSON fields in a body are ignored. Trailing tokens after a JSON body answer 400.
+    On the POST routes the Accept header is only checked when the answer is written, so a 406 there can follow a
+    change that was already committed.
+
+    Ids in paths and bodies must be lowercase canonical UUIDs; anything else is 400.
+
+    Gateway: http://127.0.0.1:8088/applications/... strips the /applications prefix. /metrics is not routed by the
+    gateway (it answers 404 there), so use the direct server for it.
+servers:
+  - url: http://127.0.0.1:8084
+    description: Direct, loopback only.
+  - url: http://127.0.0.1:8088/applications
+    description: Through the nginx gateway. The gateway strips the /applications prefix.
+tags:
+  - name: applications
+    description: Apply, read, withdraw and decide.
+  - name: operations
+    description: Health and metrics. No token.
+security:
+  - bearerAuth: []
+paths:
+  /:
+    post:
+      tags: [applications]
+      operationId: createApplication
+      summary: Apply to an open job (candidate)
+      description: >-
+        Role candidate (403 for a recruiter). The job must be in the local replica of jobs.events (known_jobs) and open;
+        the replica is filled by the consumer, so a job created moments ago may answer 404 until job.created is applied.
+        The recruiter of the application is copied from the replica (the job owner). One application per (job, candidate):
+        a second apply is 409. Writes application.submitted to the outbox in the same transaction.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyRequest'
+      responses:
+        '201':
+          description: Application created with status submitted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationRecord'
+        '400':
+          description: >-
+            The body is missing or malformed ("the request body is missing or malformed"), or job_id is absent or not a
+            lowercase canonical UUID ("id must be a lowercase canonical UUID").
+          $ref: '#/components/responses/ProblemOnly'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The caller's role is not candidate (for example a recruiter). Checked before the body is read.
+          $ref: '#/components/responses/ProblemOnly'
+        '404':
+          description: No job with that id in the local replica of jobs.events ("job not found").
+          $ref: '#/components/responses/ProblemOnly'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '409':
+          description: >-
+            Either the job is closed ("job closed") or the caller already applied to this job ("already applied to this
+            job").
+          $ref: '#/components/responses/ProblemOnly'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [applications]
+      operationId: listOwnApplications
+      summary: List the caller's own applications (candidate)
+      description: >-
+        Role candidate (403 for a recruiter). Newest first (created_at descending, then id descending). No pagination
+        cursor: only limit. Returns a bare JSON array.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: >-
+            Number of applications. The value must match 1 to 3 ASCII digits and be between 1 and 100; anything else
+            is 400. Default 20 when absent. An empty value (limit=) is 400.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: The caller's applications, newest first. An empty array when there are none.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApplicationRecord'
+        '400':
+          description: limit is not an integer from 1 to 100 ("limit must be an integer from 1 to 100").
+          $ref: '#/components/responses/ProblemOnly'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The caller's role is not candidate.
+          $ref: '#/components/responses/ProblemOnly'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /{id}:
+    get:
+      tags: [applications]
+      operationId: getApplication
+      summary: Read one application (applicant or the job's recruiter)
+      description: >-
+        Visible to the applicant (role candidate, candidate_id equals the caller) and to the job's recruiter (role
+        recruiter, recruiter_id equals the caller). Any other caller gets 404 "application not found", including an
+        id that does not exist.
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200':
+          description: The application.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationRecord'
+        '400':
+          description: id is not a lowercase canonical UUID ("id must be a lowercase canonical UUID").
+          $ref: '#/components/responses/ProblemOnly'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Not found, or the caller is not a participant ("application not found").
+          $ref: '#/components/responses/ProblemOnly'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /{id}/withdraw:
+    post:
+      tags: [applications]
+      operationId: withdrawApplication
+      summary: Withdraw one's own application (candidate)
+      description: >-
+        Role candidate (403 for a recruiter). Only the applicant can withdraw; another candidate gets 404. Only a
+        submitted application can be withdrawn. Withdrawing an application that is already withdrawn returns 200 with
+        the current record and writes no new event. Writes application.withdrawn to the outbox when the status changes.
+        The request has no body.
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200':
+          description: >-
+            The application with status withdrawn (also when it already was withdrawn; then no event is written).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationRecord'
+        '400':
+          description: id is not a lowercase canonical UUID.
+          $ref: '#/components/responses/ProblemOnly'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The caller's role is not candidate (a recruiter).
+          $ref: '#/components/responses/ProblemOnly'
+        '404':
+          description: Not found, or the caller is not the applicant ("application not found").
+          $ref: '#/components/responses/ProblemOnly'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '409':
+          description: The application is accepted or rejected ("application is already accepted" or "...rejected").
+          $ref: '#/components/responses/ProblemOnly'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /{id}/decision:
+    post:
+      tags: [applications]
+      operationId: decideApplication
+      summary: Accept or reject an application (recruiter of the job)
+      description: >-
+        Role recruiter (403 for a candidate). Only the recruiter copied onto the application can decide; another
+        recruiter gets 404. The decision is validated before the application is loaded, so an invalid decision is 400
+        even for an unknown id. Only a submitted application can change: a decision equal to the current status returns
+        200 with the current record and writes no event; a different decision on a decided application is 409. Writes
+        application.accepted or application.rejected to the outbox when the status changes.
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionRequest'
+      responses:
+        '200':
+          description: The application with the decided status (or the unchanged record when the decision repeats).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationRecord'
+        '400':
+          description: >-
+            The body is missing or malformed, decision is not accepted or rejected ("decision must be accepted or
+            rejected"), or id is not a lowercase canonical UUID.
+          $ref: '#/components/responses/ProblemOnly'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The caller's role is not recruiter (a candidate). Checked before the body is read.
+          $ref: '#/components/responses/ProblemOnly'
+        '404':
+          description: Not found, or the caller is not the recruiter of this application ("application not found").
+          $ref: '#/components/responses/ProblemOnly'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '409':
+          description: The application is no longer submitted and has another status ("application is already accepted", "...rejected" or "...withdrawn").
+          $ref: '#/components/responses/ProblemOnly'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /health:
+    get:
+      tags: [operations]
+      operationId: getHealth
+      summary: Liveness and database check (no token)
+      description: >-
+        Pings the database with a 2 s bound. Answers 503 when the ping fails or times out, and also when a ping from an
+        earlier call is still running. When the outbox relay is configured (KAFKA_BOOTSTRAP_SERVERS set) and its loop has
+        stopped, the body also reports "relay": "stopped". Without Kafka configured the relay check does not apply.
+        Invalid Authorization headers are ignored on this path (never 401).
+      security: []
+      responses:
+        '200':
+          description: The database answered (and the relay loop runs, when configured).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthUp'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '405':
+          description: Any method other than GET. The Allow header lists GET.
+          headers:
+            Allow:
+              description: Supported methods (GET).
+              schema:
+                type: string
+                example: GET
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: The database did not answer, or the outbox relay loop has stopped.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthDown'
+  /metrics:
+    get:
+      tags: [operations]
+      operationId: getMetrics
+      summary: Prometheus scrape endpoint (no token, not routed by the gateway)
+      description: >-
+        Prometheus text exposition of the Spring and Micrometer meters. No token. Loopback only (the server binds
+        127.0.0.1). The gateway answers 404 for any path ending in /metrics, so scrape it directly on loopback.
+        /health and /metrics are not counted in the HTTP server meters.
+      security: []
+      responses:
+        '200':
+          description: Prometheus text format.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            text/plain:
+              schema:
+                type: string
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        RS256 access token issued by the Auth service. Checked: signature, exp, iss = job-board-auth, aud contains
+        job-board, sub is a canonical UUID, role is candidate or recruiter. Failure is 401 with WWW-Authenticate: Bearer.
+  headers:
+    XRequestId:
+      description: >-
+        Echo of a well-formed incoming X-Request-Id (1 to 128 characters of A-Z a-z 0-9 . _ -), otherwise a generated
+        UUID. Set on every response.
+      schema:
+        type: string
+  parameters:
+    ApplicationId:
+      name: id
+      in: path
+      required: true
+      description: Application id, lowercase canonical UUID. Anything else is 400.
+      schema:
+        $ref: '#/components/schemas/Uuid'
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      description: Lowercase canonical UUID.
+    ApplicationStatus:
+      type: string
+      enum: [submitted, accepted, rejected, withdrawn]
+      description: >-
+        submitted is the only state that moves. submitted to accepted, rejected or withdrawn; the other three are final.
+    ApplicationRecord:
+      type: object
+      description: >-
+        One application. The same shape is the data of the application.* events (docs/asyncapi/applications.yaml).
+        Timestamps are UTC ISO-8601 with Z.
+      required: [id, job_id, candidate_id, recruiter_id, status, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        job_id:
+          $ref: '#/components/schemas/Uuid'
+        candidate_id:
+          $ref: '#/components/schemas/Uuid'
+        recruiter_id:
+          $ref: '#/components/schemas/Uuid'
+          description: The job owner, copied from the job replica at apply time. Never null.
+        status:
+          $ref: '#/components/schemas/ApplicationStatus'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ApplyRequest:
+      type: object
+      description: Body of POST /. Unknown fields are ignored.
+      required: [job_id]
+      properties:
+        job_id:
+          $ref: '#/components/schemas/Uuid'
+          description: Id of the job to apply to. Must be a lowercase canonical UUID.
+    DecisionRequest:
+      type: object
+      description: Body of POST /{id}/decision. Unknown fields are ignored.
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [accepted, rejected]
+    HealthUp:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [up]
+    HealthDown:
+      type: object
+      description: Without the relay field when Kafka is not configured or the relay is alive.
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [down]
+        relay:
+          type: string
+          enum: [stopped]
+    Problem:
+      type: object
+      description: >-
+        RFC 9457 problem details as this service writes it. type is omitted by most answers; detail is always a fixed
+        text.
+      required: [title, status, detail]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+          example: Conflict
+        status:
+          type: integer
+          example: 409
+        detail:
+          type: string
+          example: application is already accepted
+  responses:
+    ProblemOnly:
+      description: Error answer (see the operation for its meaning).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: No token, an invalid token, an expired one, or a wrong issuer, audience or role claim.
+      headers:
+        WWW-Authenticate:
+          description: Always Bearer.
+          schema:
+            type: string
+            const: Bearer
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotAcceptable:
+      description: The Accept header excludes application/json ("the response is only available as application/json").
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PayloadTooLarge:
+      description: The request body is larger than 64 KB (declared or streamed).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnsupportedMediaType:
+      description: Content-Type is missing or not application/json ("Content-Type must be application/json").
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: Unexpected error. The detail is always "internal error"; the cause is logged, not returned.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'

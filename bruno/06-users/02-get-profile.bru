@@ -1,0 +1,25 @@
+meta {
+  name: Get own profile
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base}}/users/{{candidateUserId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}
+
+tests {
+  test("responds 200", function() {
+    expect(res.status).to.equal(200);
+  });
+}
+
+docs {
+  Requires having run Create profile first (saves candidateUserId).
+}

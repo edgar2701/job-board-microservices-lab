@@ -1,0 +1,15 @@
+meta {
+  name: Mark as read
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{base}}/notifications/{{notificationId}}/read
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenCandidate}}
+}

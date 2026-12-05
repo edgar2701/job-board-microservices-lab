@@ -1,0 +1,46 @@
+[project]
+name = "notifications"
+version = "0.1.0"
+description = "Notifications service: inbox in DynamoDB, live SSE, delivery through SQS"
+requires-python = ">=3.13"
+dependencies = [
+    "boto3==1.44.11",
+    "confluent-kafka==2.16.2",
+    "cryptography==50.0.2",
+    "fastapi==0.165.0",
+    "httpx==0.28.1",
+    "opentelemetry-api==1.45.2",
+    "opentelemetry-distro==0.66b2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+    "opentelemetry-instrumentation-botocore==0.66b2",
+    "opentelemetry-instrumentation-confluent-kafka==0.66b2",
+    "opentelemetry-instrumentation-fastapi==0.66b2",
+    "opentelemetry-instrumentation-httpx==0.66b2",
+    "opentelemetry-instrumentation-redis==0.66b2",
+    "pydantic==2.14.4",
+    "pyjwt==2.15.1",
+    "python-json-logger==4.2.0",
+    "redis==8.2.0",
+    "uvicorn==0.54.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "fakeredis==2.41.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "testcontainers==4.15.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: needs Kafka, the dev AWS emulator or a real Valkey (Docker); deselected by default, run with `just notifications-test-integration`",
+]
+testpaths = ["tests"]
+addopts = "-m 'not integration'"

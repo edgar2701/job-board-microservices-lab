@@ -1,0 +1,25 @@
+meta {
+  name: Invalid token: 401
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base}}/jobs/?limit=1
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: eyJhbGciOiJSUzI1NiJ9.invalid.signature
+}
+
+tests {
+  test("responds 401", function() {
+    expect(res.status).to.equal(401);
+  });
+}
+
+docs {
+  A token with a bad signature must be rejected the same way as a missing one.
+}
