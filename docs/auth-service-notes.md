@@ -8,11 +8,15 @@
 
 ## Demo
 
-`just auth-demo` needs `just auth-run` and `just users-run` to be running. It registers a random `@example.com` recruiter, logs in, creates the Users profile with the token and reads it back. It prints each status and never prints a password. Each run creates new users.
+`just auth-demo` needs `just auth-run` and `just users-run` to be running, and the seed accounts: `just seed` (containers) or `just auth-provision` (hybrid). It logs in as `seed-recruiter@example.com`, creates the Users profile (201, or 409 when it exists) and reads it back by the token's `sub`. It prints each status and never prints a password. It creates no users.
+
+## Accounts: no registration
+
+Nobody can create a user. There are exactly two accounts: `seed-recruiter@example.com` (role `recruiter`) and `seed-candidate@example.com` (role `candidate`). `auth.provision` creates them or updates their password; running it again keeps the same user ids. The password is `SEED_PASSWORD` (default: the published dummy `seed-lab-password-1`) and reaches the process on stdin only. `just seed` runs it inside the auth container; `just auth-provision` runs it in hybrid mode.
 
 ## Endpoints (root paths; the gateway strips `/auth/`)
 
-- `POST /register` `{email, password, role}` → 201 `{id, email, role}`; 409 when the email exists (any case); 400 for bad input.
+- `POST /register` answers 404: the route does not exist.
 - `POST /login` `{email, password}` → 200 `{access_token, token_type, expires_in: 3600}`; 401 with one body for unknown email and wrong password; 429 with `Retry-After` once an email has 5 attempts from one client IP within 15 minutes.
 - `GET /health` → 200 `{"status":"up"}` or 503 `{"status":"down"}` (ping bounded to 2 s).
 
@@ -31,7 +35,6 @@ RS256, signed with `.state/jwt/private.pem`. Claims: `iss=job-board-auth`, `aud=
 
 - Behind the gateway every client shares nginx's address, so in practice the login throttle is per email.
 - Valkey errors fail open: login still works and a WARN is logged. Availability is preferred over lockout.
-- Registration is not throttled. Its 409 reveals whether an email exists; this is accepted.
 - Unknown email and wrong password return the same 401, and both perform one password-hash check.
 - No refresh tokens, no logout or revocation (a token lives one hour), no JWKS or `kid`, no events published by Auth.
 - A key change needs a restart of Auth and Users.

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { render, screen, act, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, act, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SessionProvider } from '../src/state/session';
 import { LoginForm } from '../src/components/LoginForm';
@@ -59,11 +59,6 @@ type FakeApi = { [K in keyof Api]: Mock<Api[K]> };
 
 function fakeApi(): FakeApi {
   return {
-    register: vi.fn<Api['register']>(async (_email, _password, role) => ({
-      id: 'u-new',
-      email: 'new@example.com',
-      role,
-    })),
     login: vi.fn<Api['login']>(async () => ({ access_token: fakeJwt('u-candidate', 'candidate'), expires_in: 3600 })),
     listJobs: vi.fn<Api['listJobs']>(async () => ({ items: [], next_cursor: null })),
     getJob: vi.fn<Api['getJob']>(async () => {
@@ -150,21 +145,8 @@ it('LoginForm shows the Problem detail on a 401 and a wait in seconds on a 429, 
   expect(submit().disabled).toBe(false);
 });
 
-it('LoginForm register sends the chosen role', async () => {
-  const api = fakeApi();
-  const clock = fakeClock();
-  renderLogin(harness(api), clock);
-  const user = userEvent.setup();
-
-  await user.click(screen.getByRole('button', { name: 'Create account' }));
-  expect(screen.getByRole('heading', { name: 'Create account' })).toBeTruthy();
-  await user.selectOptions(screen.getByLabelText('Role'), 'recruiter');
-  await fillCredentials(user, 'rec@example.com', 'secret-456');
-  await user.click(screen.getByRole('button', { name: 'Sign up' }));
-
-  await waitFor(() => expect(api.login).toHaveBeenCalledTimes(1));
-  expect(api.register).toHaveBeenCalledTimes(1);
-  expect(api.register).toHaveBeenCalledWith('rec@example.com', 'secret-456', 'recruiter');
-  expect(api.login).toHaveBeenCalledWith('rec@example.com', 'secret-456');
-  expect(api.register.mock.invocationCallOrder[0]!).toBeLessThan(api.login.mock.invocationCallOrder[0]!);
+it('offers no account creation', () => {
+  renderLogin(harness(fakeApi()), fakeClock());
+  expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Sign up' })).toBeNull();
 });

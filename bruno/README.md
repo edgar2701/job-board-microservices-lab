@@ -16,14 +16,14 @@ The collection calls the API through the gateway at `http://127.0.0.1:8088`. The
 Tokens last 3600 s: if they expire, log in again.
 
 ## Warnings
-- Registering, creating, applying, withdrawing, deciding and closing **write data** in the lab.
-- The seed accounts already exist: registering them returns 409. `newEmail` is a test email that you must change.
+- Creating, applying, withdrawing, deciding and closing **write data** in the lab.
+- There is no registration. The two seed accounts (`seed-recruiter@example.com`, `seed-candidate@example.com`) are the only accounts; `just seed` or `just auth-provision` creates them.
 - `Withdraw (final)` is final and cannot be repeated for the same job.
 
 ## Folders
 - **01 Auth** to **05 Notifications**: the requests for each service.
 - **06 Users**: `Create profile (candidate)` (saves `candidateUserId`), `Get own profile` and `Update own profile` (`PATCH`, owner only).
-- **07 Error cases**: `No token: 401`, `Invalid token: 401`, `Candidate creates job: 403`, `Nonexistent job: 404`, `Malformed id: 400`, `Job without title: 400`, `Apply twice: 409`, `Register with invalid email: 400`, `Login with wrong password: 401` and `Users without token: 401`.
+- **07 Error cases**: `No token: 401`, `Invalid token: 401`, `Candidate creates job: 403`, `Nonexistent job: 404`, `Malformed id: 400`, `Job without title: 400`, `Apply twice: 409`, `Login with wrong password: 401` and `Users without token: 401`.
 
 Each error request has a `tests` block with the expected code: when you run it, Bruno shows PASS or FAIL.
 

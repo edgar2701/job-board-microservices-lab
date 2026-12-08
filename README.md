@@ -38,7 +38,7 @@ Container, topic and data-store details are in [docs/architecture.md](docs/archi
 
 | Service | Stack | Port | Responsibility |
 |---|---|---|---|
-| auth | Python 3.13, FastAPI | 8081 | Registration and login. Issues RS256 JWTs. Argon2 password hashes. |
+| auth | Python 3.13, FastAPI | 8081 | Login only; there is no registration (the two seed accounts are provisioned). Issues RS256 JWTs. Argon2 password hashes. |
 | users | Kotlin 2.3.21, Ktor 3.6.1 | 8082 | User profiles. Publishes `users.events`. |
 | jobs | Go 1.27.4, `net/http` | 8083 | Recruiters publish and close job offers. Publishes `jobs.events`. Exposes `/metrics`. |
 | applications | Java 21, Spring Boot 4.2.0 | 8084 | Candidates apply and withdraw; recruiters decide. Consumes `jobs.events`, publishes `applications.events`. Exposes `/metrics`. |
@@ -118,13 +118,13 @@ Notes:
 - `just up` starts the profiles listed in `COMPOSE_PROFILES` in `.env`. The default set is `core,events,obs` (observability included). The `aws` profile is not in that default, so `just aws-up` starts the emulator separately; to include it in `just up` and `just health`, add `aws` to `COMPOSE_PROFILES`.
 - The gateway (nginx, port 8088) starts with `just services-up`, not with `just up`.
 - `just down` does **not** stop the service containers. Use `just services-down` for those, then `just down` for the infrastructure.
-- `just demo` runs an end-to-end story and **creates a new recruiter and candidate on every run**. Run it on purpose.
+- `just demo` runs an end-to-end story with the two seed accounts (run `just seed` first). It **creates a job, an application and notifications on every run**, and no users. Run it on purpose.
 
 ### Credentials
 
 - `just init` generates `.env` with random secrets and `.env.host` with host-side URLs. `just jwt-dev-keys` generates the shared dev JWT signing keys in `.state/jwt`. `just services-env` writes `.state/containers.env`. None of these are printed.
 - Never commit `.env*`, `.state/**` or `*.pem` files. Never share the output of `docker compose config` unless it is limited with `--services`: it prints passwords.
-- `just seed` creates two local accounts, `seed-recruiter@example.com` and `seed-candidate@example.com`, with the published dummy password `seed-lab-password-1`. Set `SEED_PASSWORD` to use a different one. These credentials exist only in the local lab. Details are in [docs/web-notes.md](docs/web-notes.md). `just seed` needs the gateway up, so run it after `just services-up`.
+- `just seed` provisions the two local accounts, `seed-recruiter@example.com` and `seed-candidate@example.com`, with the published dummy password `seed-lab-password-1` (`just auth-provision` does the same in hybrid mode). There is no registration: these two accounts are the only ones. Set `SEED_PASSWORD` to use a different one. These credentials exist only in the local lab. Details are in [docs/web-notes.md](docs/web-notes.md). `just seed` needs the gateway up, so run it after `just services-up`.
 - To query Postgres, use `just psql <db>` or `just sql <db> "<query>"`. They run inside the container and need no password. A client on the Mac is not set up by these docs.
 
 ## Hybrid mode (development)
@@ -136,6 +136,7 @@ just services-down                        # if container mode is running
 just up && just aws-up
 just jwt-dev-keys
 for s in auth users jobs applications search; do just db-role $s; done
+just auth-provision                       # the two seed accounts (repeatable; a second run keeps their user ids)
 just auth-run                             # one terminal per service: auth-run, users-run, jobs-run, applications-run, search-run, notifications-run
 just dev-token $(uuidgen) recruiter       # after jwt-dev-keys: prints a dev bearer token for a user id
 ```
@@ -255,7 +256,7 @@ The boundary is the loopback interface on a single-user Mac.
 - **Observability gaps:** services send OTLP straight to Jaeger, with no OpenTelemetry Collector. There is no Alertmanager, so the burn-rate alert shows only in Prometheus. SLO panels show "No data" when there are no 5xx responses. The Alloy log filter keeps only the `auth`, `users`, `jobs`, `applications` and `notifications` containers, so `search` and the second Notifications instance are not shipped to Loki.
 - **Recovery and consistency:** some services do not recover on their own after a dependency outage, and some code and docs disagree. [docs/architecture.md §7](docs/architecture.md) lists the known items.
 - **Unused topic:** `notifications.events` is listed in `config/kafka/topics.txt`, but no service produces or consumes it.
-- **Demo recipes** (`just demo`, the `*-demo` recipes, `web-sse-check`) create users and rows on every run.
+- **Demo recipes** (`just demo`, the `*-demo` recipes, `web-sse-check`) create jobs, applications and notifications on every run, under the seed accounts. They never create users. `just demo-clean apply` does not remove those jobs and applications; it only removes their Search rows (see [docs/runbook.md](docs/runbook.md)).
 
 ## License
 

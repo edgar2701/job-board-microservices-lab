@@ -249,6 +249,32 @@ def test_query_after_returns_ascending_items_after_the_id_across_pages():
     assert got == [make_notification_id(t, e) for e, t in zip(events[1:], times[1:])]
 
 
+def test_query_after_with_limit_returns_at_most_limit_plus_one():
+    events = [f"{i:08x}-0000-4000-8000-{i:012x}" for i in range(150)]
+    times = [f"2026-11-25T14:{i // 60:02d}:{i % 60:02d}Z" for i in range(150)]
+    ddb, store = store_with(*[item_for(USER, e, t) for e, t in zip(events, times)], page_cap=40)
+    requests: list[dict] = []
+    responses: list[dict] = []
+    real_query = ddb.query
+
+    def recording_query(**kwargs):
+        requests.append(kwargs)
+        response = real_query(**kwargs)
+        responses.append(response)
+        return response
+
+    ddb.query = recording_query
+    after = make_notification_id("2026-11-25T13:00:00Z", "ffffffff-0000-4000-8000-000000000000")
+    got = store.query_after(USER, after, limit=100)
+    assert len(got) == 101
+    assert len(requests) > 1  # the page cap forces several DynamoDB pages
+    assert all("Limit" in request for request in requests)
+    read = 0  # items already read before each request
+    for request, response in zip(requests, responses):
+        assert request["Limit"] == 101 - read
+        read += len(response.get("Items", []))
+
+
 def test_notification_json_is_the_one_shape_without_storage_fields():
     item = {
         "pk": "x",

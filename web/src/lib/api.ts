@@ -5,7 +5,6 @@ import type {
   JobPage,
   NotificationPage,
   PublicUser,
-  Role,
   SearchPage,
 } from './types';
 
@@ -88,7 +87,7 @@ export function createApi(deps: ApiDeps) {
   // Taken out of `deps` so it is called as a plain function (browsers reject a fetch with another `this`).
   const doFetch = deps.fetchFn;
 
-  // `endsSession` is false for login and register: a 401 there means wrong credentials, not an expired session.
+  // `endsSession` is false for login: a 401 there means wrong credentials, not an expired session.
   async function request<T>(
     method: 'GET' | 'POST',
     path: string,
@@ -123,10 +122,6 @@ export function createApi(deps: ApiDeps) {
   }
 
   return {
-    register(email: string, password: string, role: Role): Promise<{ id: string; email: string; role: Role }> {
-      return request('POST', '/auth/register', { email, password, role }, false);
-    },
-
     login(email: string, password: string): Promise<{ access_token: string; expires_in: number }> {
       return request('POST', '/auth/login', { email, password }, false);
     },

@@ -29,7 +29,7 @@ Compose profiles: the `COMPOSE_PROFILES` variable in `.env` decides which profil
 - **Data:** `just nuke`, `down -v`, `volume rm` and `just demo-clean apply` destroy data. Run them only when losing that data is intended.
 - **Colima:** it runs as the `sh.brew.colima` service. Stop or restart it only with `brew services`. Do not start Colima from a shell session that may end: the VM stops when that session ends.
 - **Loopback:** every published port binds to `127.0.0.1`.
-- **Demos:** `just demo`, `*-demo` and `just web-sse-check` create users on every run.
+- **Demos:** `just demo`, `*-demo` and `just web-sse-check` create jobs, applications and notifications on every run, under the two seed accounts. They never create users, and they need `just seed` (containers) or `just auth-provision` (hybrid) first.
 - **Verification:** `exit 0` is not enough. Go prints `(cached)` and Gradle prints `UP-TO-DATE` when they run nothing. Use `go test -count=1` or `./gradlew test --rerun-tasks`.
 
 ## 3. Startup (container mode)
@@ -68,7 +68,7 @@ just stats                     # memory; exit 1 on any OOM kill, WARN above 80 %
 
 - `just health` prints `SKIP` for Loki and Alloy; they have no check in that recipe.
 - Web: `http://127.0.0.1:8088/`. `just seed` creates the two lab accounts and the sample jobs.
-- End-to-end test: `just demo` must finish with `demo: OK`. It creates a new recruiter and a new candidate.
+- End-to-end test: `just demo` must finish with `demo: OK`. It creates a job and an application under the seed accounts; it creates no users.
 
 ## 5. Shutdown
 
@@ -210,7 +210,7 @@ just topics-init                  # creates any missing topics
 just demo-clean                   # dry run: counts the demo rows
 ```
 
-`just demo-clean apply` deletes; review the dry run first. It removes only rows created by the demo recipes (matched by their e-mail pattern).
+`just demo-clean apply` deletes; review the dry run first. It removes only the rows of the old demo accounts (matched by their e-mail pattern, `demo-`/`recruiter-`/`candidate-` plus 12 hex) and the Search rows marked `zq` or with company `Demo Company`. It does **not** remove the seed accounts, nor the jobs and applications that the demos and `web-sse-check` create under them. Do not run `apply` to clean up seed-account data; deciding what `demo-clean` should remove is a future plan's job.
 
 The Search index can only be rebuilt from the topic `jobs.events`, which keeps messages for the broker's retention (Kafka default 7 days; `just topics-init` sets no override). A rebuild requires resetting the consumer offsets **and** truncating `processed_events`. It deletes data; run it only when losing that data is intended.
 
@@ -243,7 +243,7 @@ Loki keeps 24 h of logs and loses them when its container is recreated. Promethe
 3. `brew services restart colima`.
 4. `just init` (regenerates `.env.host`, including the `AWS_CA_BUNDLE` path, and keeps the database URLs).
 5. `uv sync --frozen --reinstall` in `services/auth` and `services/notifications`.
-6. `just up && just aws-up && just services-env && just services-up && just demo` (`just demo` creates demo users).
+6. `just up && just aws-up && just services-env && just services-up && just demo` (`just demo` creates a job and an application, no users).
 
 ## 11. Known limits
 

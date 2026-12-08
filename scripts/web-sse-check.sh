@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Live end-to-end check of the notification stream through the gateway, run by `just web-sse-check`.
-# It creates two demo-style users (demo-recruiter-<12 hex>, demo-candidate-<12 hex>) and two jobs whose titles carry the
-# marker zq<12 hex>, so `just demo-clean apply` removes what this run made. Checks S1 to S8 use curl only. Prints
+# It logs in with the two seed accounts (seed-recruiter, seed-candidate; run `just seed` or `just auth-provision` first)
+# and creates no user. It creates two jobs whose titles carry the marker zq<12 hex>, and their applications: those jobs and
+# applications stay under the seed accounts. `just demo-clean apply` only removes the Search rows with that marker.
+# Checks S1 to S8 use curl only. Prints
 # `OK <check>`; on the first failure prints `FAIL <check>` and the reason, exit 1. Tokens reach curl through -K and
 # bodies through stdin; passwords and tokens are never printed. Bash 3.2 compatible.
 set -euo pipefail
@@ -77,8 +79,7 @@ want_status() {
   if [ "$2" = "$3" ]; then ok "$1"; else fail "$1" "answered ${2:-nothing}, expected $3"; fi
 }
 
-# register_body EMAIL ROLE PASSWORD and login_body EMAIL PASSWORD: the password reaches jq through stdin only.
-register_body() { printf '%s' "$3" | jq -Rsc --arg e "$1" --arg r "$2" '{email: $e, password: ., role: $r}'; }
+# login_body EMAIL PASSWORD: the password reaches jq through stdin only.
 login_body() { printf '%s' "$2" | jq -Rsc --arg e "$1" '{email: $e, password: .}'; }
 
 # jwt_claim TOKEN NAME: a string claim of the JWT payload, decoded without verification (only sub is read here).
@@ -250,8 +251,16 @@ reconnect_ok() {
   done
 }
 
+# expect_profile NAME RES: a profile create answers 201 (new) or 409 (already there); both are fine.
+expect_profile() {
+  local name=$1 res=$2 last
+  last=${res##*$'\n'}
+  code=${last%%|*}
+  if [ "$code" = 201 ] || [ "$code" = 409 ]; then ok "$name"; else fail "$name" "answered ${code:-nothing}, expected 201 or 409"; fi
+}
+
 # ---- main
-echo "web-sse-check: creates demo-style users, run just demo-clean apply after"
+echo "web-sse-check: uses the seed accounts (creates jobs and applications, no users)"
 health=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$gw/auth/health" || true)
 if [ "$health" != 200 ]; then
   fail gateway "GET $gw/auth/health answered ${health:-nothing}: the gateway is not answering: run just services-up"
@@ -264,33 +273,29 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
-email_r="demo-recruiter-$(openssl rand -hex 6)@example.com"
-email_c="demo-candidate-$(openssl rand -hex 6)@example.com"
+email_r="seed-recruiter@example.com"
+email_c="seed-candidate@example.com"
 marker="zq$(openssl rand -hex 6)"
-pw_r=$(openssl rand -hex 16)
-pw_c=$(openssl rand -hex 16)
-
-res=$(call POST "$gw/auth/register" "" "$(register_body "$email_r" recruiter "$pw_r")")
-expect "register the demo recruiter" "$res" 201
-res=$(call POST "$gw/auth/register" "" "$(register_body "$email_c" candidate "$pw_c")")
-expect "register the demo candidate" "$res" 201
+# The seed password: the same value `just seed` provisions. It reaches jq through stdin (login_body), never argv.
+pw_r=${SEED_PASSWORD:-seed-lab-password-1}
+pw_c=$pw_r
 
 res=$(call POST "$gw/auth/login" "" "$(login_body "$email_r" "$pw_r")")
-expect "log in the demo recruiter" "$res" 200
+expect "log in the seed recruiter" "$res" 200
 tok_r=$(printf '%s' "$body" | jq -r '.access_token // empty')
-[ -n "$tok_r" ] || fail "log in the demo recruiter" "the answer has no access_token"
+[ -n "$tok_r" ] || fail "log in the seed recruiter" "the answer has no access_token"
 res=$(call POST "$gw/auth/login" "" "$(login_body "$email_c" "$pw_c")")
-expect "log in the demo candidate" "$res" 200
+expect "log in the seed candidate" "$res" 200
 tok_c=$(printf '%s' "$body" | jq -r '.access_token // empty')
-[ -n "$tok_c" ] || fail "log in the demo candidate" "the answer has no access_token"
+[ -n "$tok_c" ] || fail "log in the seed candidate" "the answer has no access_token"
 sub_c=$(jwt_claim "$tok_c" sub)
 [ -n "$sub_c" ] || fail "read the candidate's sub" "the token has no sub claim"
 
-# The Users profiles: without them actor_name is always null. Same request as the demo recipe.
-res=$(call POST "$gw/users/" "$tok_r" "$(jq -cn --arg e "$email_r" '{email: $e, display_name: "Demo Recruiter"}')")
-expect "create the recruiter's profile (Users)" "$res" 201
-res=$(call POST "$gw/users/" "$tok_c" "$(jq -cn --arg e "$email_c" '{email: $e, display_name: "Demo Candidate"}')")
-expect "create the candidate's profile (Users)" "$res" 201
+# The Users profiles: without them actor_name is always null. 201 (new) or 409 (already there) both mean the profile exists.
+res=$(call POST "$gw/users/" "$tok_r" "$(jq -cn --arg e "$email_r" '{email: $e, display_name: "Seed Recruiter"}')")
+expect_profile "the seed recruiter's profile (Users)" "$res"
+res=$(call POST "$gw/users/" "$tok_c" "$(jq -cn --arg e "$email_c" '{email: $e, display_name: "Seed Candidate"}')")
+expect_profile "the seed candidate's profile (Users)" "$res"
 
 job_body() { jq -cn --arg t "$1" '{title: $t, description: "Created by just web-sse-check.", company: "Lab SSE check", location: "Remote"}'; }
 res=$(call POST "$gw/jobs/" "$tok_r" "$(job_body "$marker engineer one")")
@@ -421,5 +426,5 @@ else
   ok "S8 two-instance: training-notifications-1 logged $d1 /stream lines, training-notifications-b-1 logged $db"
 fi
 
-echo "web-sse-check: run just demo-clean apply now to remove the demo users and jobs of this run"
+echo "web-sse-check: the jobs and applications of this run stay under the seed accounts; demo-clean apply only removes their Search rows (docs/runbook.md)"
 echo "web-sse-check: OK"

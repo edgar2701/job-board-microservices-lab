@@ -28,7 +28,7 @@ tags:
   - name: Health
     description: Liveness with a bounded database ping.
   - name: Credentials
-    description: Registration of a user with a role, and login that issues a token.
+    description: Login that issues a token. There is no registration, and the two lab accounts are created by `auth.provision` (through `just seed` or `just auth-provision`), which fixes their role.
 paths:
   /health:
     get:
@@ -66,68 +66,6 @@ paths:
                 $ref: '#/components/schemas/Health'
               example:
                 status: down
-  /register:
-    post:
-      tags: [Credentials]
-      operationId: registerCredential
-      summary: Register a candidate or recruiter with email and password
-      description: |
-        Creates a credential row (`credentials` table) with an Argon2id password hash and the fixed `role`.
-        The role is written into every token later issued for this user and is not changed by login.
-        Email uniqueness is case-insensitive (unique index on `lower(email)`), so `Ada@example.com` and
-        `ada@example.com` are the same account.
-
-        This does not create a Users profile; the client calls the Users service afterwards.
-        Public: no token. Registration is not rate limited.
-      security: []
-      parameters:
-        - $ref: '#/components/parameters/RequestId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RegisterRequest'
-            example:
-              email: ada@example.com
-              password: correct horse battery
-              role: candidate
-      responses:
-        '201':
-          description: The credential was created.
-          headers:
-            X-Request-Id:
-              $ref: '#/components/headers/XRequestId'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RegisterCreated'
-              example:
-                id: 5f0c2a7e-0000-4000-8000-000000000001
-                email: ada@example.com
-                role: candidate
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '409':
-          description: |
-            The email is already registered (any letter case). The 409 reveals whether an address exists;
-            the contract asks for it.
-          headers:
-            X-Request-Id:
-              $ref: '#/components/headers/XRequestId'
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-              example:
-                type: about:blank
-                title: Conflict
-                status: 409
-                detail: email is already registered
-        '413':
-          $ref: '#/components/responses/PayloadTooLarge'
-        '500':
-          $ref: '#/components/responses/InternalError'
   /login:
     post:
       tags: [Credentials]
@@ -305,41 +243,6 @@ components:
             title: Internal Server Error
             status: 500
   schemas:
-    RegisterRequest:
-      type: object
-      description: Extra fields are ignored.
-      required: [email, password, role]
-      properties:
-        email:
-          type: string
-          format: email
-          description: Checked by pydantic `EmailStr` (email-validator).
-        password:
-          type: string
-          minLength: 8
-          maxLength: 128
-          description: |
-            Length counted in characters. Characters in Unicode category `Cc` are refused: this includes tab,
-            newline, carriage return and DEL.
-          writeOnly: true
-        role:
-          type: string
-          enum: [candidate, recruiter]
-    RegisterCreated:
-      type: object
-      required: [id, email, role]
-      properties:
-        id:
-          type: string
-          format: uuid
-          description: The new user id (`sub` of later tokens), canonical lowercase UUID.
-        email:
-          type: string
-          format: email
-          description: The address as accepted by `EmailStr`.
-        role:
-          type: string
-          enum: [candidate, recruiter]
     LoginRequest:
       type: object
       description: Extra fields are ignored.

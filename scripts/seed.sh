@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Seed of the web lab, run by `just seed`. Talks only to the gateway.
-# Registers and logs in two dummy accounts, creates a dummy public profile for each (POST /users/, 409 when it exists),
+# Seed of the web lab, run by `just seed`. Talks to the gateway; the two accounts come from the auth container (no registration).
+# Provisions the two dummy accounts (no registration: `auth.provision` creates or updates them in the auth container,
+# with the password on stdin), logs in with both, creates a dummy public profile for each (POST /users/, 409 when it exists),
 # then creates the jobs of scripts/seed-jobs.json as the seed recruiter,
 # only for titles without an open job of that recruiter (idempotent), and waits up to 30 s until Search finds the last
 # title. Prints `seed: OK <created> created, <existing> already there` and exits 0; otherwise prints the reason, exits 1.
@@ -169,15 +170,11 @@ if [ "${#pw}" -lt 8 ] || [ "${#pw}" -gt 128 ]; then
 fi
 
 # The bodies are built by jq from the password on stdin, so the password never reaches a command line.
-register_body() { printf '%s' "$pw" | jq -Rsc --arg e "$1" --arg r "$2" '{email: $e, password: ., role: $r}'; }
 login_body() { printf '%s' "$pw" | jq -Rsc --arg e "$1" '{email: $e, password: .}'; }
 
-res=$(call POST "$gw/auth/register" "" "$(register_body "$recruiter_email" recruiter)")
-check "register $recruiter_email" "$res" 201 409
-echo "register $recruiter_email -> $code"
-res=$(call POST "$gw/auth/register" "" "$(register_body "$candidate_email" candidate)")
-check "register $candidate_email" "$res" 201 409
-echo "register $candidate_email -> $code"
+# The two accounts are created (or their password updated) by the auth container, not by an API call: there is no registration.
+printf '%s' "$pw" | just _svc-compose --profile core --profile events --profile obs --profile aws --profile services exec -T auth python -m auth.provision \
+  || { echo "seed: auth.provision failed: the auth container must run the image with auth.provision (run just services-build && just services-up)" >&2; exit 1; }
 
 res=$(call POST "$gw/auth/login" "" "$(login_body "$recruiter_email")")
 check "login $recruiter_email" "$res" 200

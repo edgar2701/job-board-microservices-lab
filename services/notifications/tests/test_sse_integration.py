@@ -12,6 +12,7 @@ import socket
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import httpx
@@ -67,7 +68,11 @@ RECIPIENT = str(uuid.uuid4())
 CANDIDATE = "1b2c3d4e-3333-4444-8555-666677778888"
 CANDIDATE_NAME = "Beto Candidate"
 JOB = "b0000000-0000-4000-8000-000000000002"
-OCCURRED = ["2026-11-25T14:03:09.123Z", "2026-11-25T14:03:10.456Z", "2026-11-25T14:03:11.789Z"]
+# The replay retention counts from now: the events are one day old, so a fixed date would age out of it.
+OCCURRED = [
+    datetime.fromtimestamp(time.time() - 86400 + n, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    for n in range(3)
+]
 
 
 def envelope(event: str, app: str, occurred: str) -> bytes:

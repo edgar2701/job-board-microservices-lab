@@ -13,16 +13,18 @@ import weakref
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from notifications.auth import Claims
-from notifications.inbox import notification_json
+from notifications.inbox import TTL_DAYS, notification_json, parse_notification_id
 
 logger = logging.getLogger("notifications.sse")
 CHANNEL_PREFIX = "notifications:user:"
 PATTERN = CHANNEL_PREFIX + "*"
 MAX_STREAMS_PER_USER = 5
 QUEUE_MAX = 100
+REPLAY_MAX = 100
 NAME_BUDGET_SECONDS = 1.5
 WAIT_STEP_SECONDS = 0.5
 HEARTBEAT = ": ping\n\n"
@@ -30,6 +32,10 @@ HEARTBEAT = ": ping\n\n"
 
 class TooManyStreams(Exception):
     pass
+
+
+class ReplayUnavailable(Exception):
+    """The Last-Event-ID cannot be replayed: it is older than the retention, or more than REPLAY_MAX items are pending."""
 
 
 @dataclass(eq=False)
@@ -155,6 +161,15 @@ async def _fill_names(views: list[dict[str, Any]], users_client: Any, token: str
         view["actor_name"] = names.get(view["actor_id"])
 
 
+def _notification_epoch(last_event_id: str) -> float:
+    """The time in the notification id, as seconds (UTC)."""
+    stamp, _ = parse_notification_id(last_event_id)
+    moment = datetime.strptime(stamp[:15], "%Y%m%dT%H%M%S").replace(
+        tzinfo=UTC, microsecond=int(stamp[15:18]) * 1000
+    )
+    return moment.timestamp()
+
+
 async def fetch_replay(
     inbox: Any,
     users_client: Any,
@@ -164,10 +179,15 @@ async def fetch_replay(
 ) -> list[dict[str, Any]]:
     """The replay payloads for Last-Event-ID. The route awaits this before the response starts, so a
     DynamoDB outage can still answer 503. Empty without Last-Event-ID, and for a token already past exp
-    (auth accepts 30 s of leeway at connect; such a stream connects and sends nothing)."""
+    (auth accepts 30 s of leeway at connect; such a stream connects and sends nothing). Raises
+    ReplayUnavailable when the id is past the retention or more than REPLAY_MAX items are pending."""
     if last_event_id is None or clock() >= claims.exp:
         return []
-    items = await asyncio.to_thread(inbox.query_after, str(claims.user_id), last_event_id)
+    if _notification_epoch(last_event_id) < clock() - TTL_DAYS * 86400:
+        raise ReplayUnavailable("retention")
+    items = await asyncio.to_thread(inbox.query_after, str(claims.user_id), last_event_id, REPLAY_MAX)
+    if len(items) > REPLAY_MAX:
+        raise ReplayUnavailable("over limit")
     views = [notification_json(item) for item in items]
     await _fill_names(views, users_client, claims.token)
     return views

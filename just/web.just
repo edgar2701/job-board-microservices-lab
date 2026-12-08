@@ -47,6 +47,6 @@ seed:
     set -euo pipefail
     bash scripts/seed.sh
 
-# Live check of the notification stream through the gateway: asks for confirmation because it creates demo-style users; then just demo-clean apply
+# Live check of the notification stream through the gateway. Uses the seed accounts (run just seed first) and creates no users; it creates jobs and applications, and demo-clean does not remove them
 web-sse-check:
     bash scripts/web-sse-check.sh

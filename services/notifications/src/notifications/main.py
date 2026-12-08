@@ -36,7 +36,14 @@ from notifications.delivery import DeliveryWorker
 from notifications.events import Failure, classify
 from notifications.resilience import CircuitBreaker
 from notifications.problems import install_problem_handlers, problem
-from notifications.sse import MAX_STREAMS_PER_USER, Hub, TooManyStreams, fetch_replay, open_stream
+from notifications.sse import (
+    MAX_STREAMS_PER_USER,
+    Hub,
+    ReplayUnavailable,
+    TooManyStreams,
+    fetch_replay,
+    open_stream,
+)
 from notifications.users_client import UsersClient
 
 PING_TIMEOUT_SECONDS = 2.0
@@ -337,6 +344,9 @@ def create_app(deps: Deps) -> FastAPI:
         # failure, a cancelled request included; the generic 500 handler then answers.
         try:
             replay = await fetch_replay(deps.inbox, deps.users_client, claims, last_event_id)
+        except ReplayUnavailable:
+            deps.hub.unsubscribe(sub)
+            return problem(400, "Bad Request", detail="Last-Event-ID can no longer be replayed")
         except BaseException as exc:
             deps.hub.unsubscribe(sub)
             response = _outage_response(exc)

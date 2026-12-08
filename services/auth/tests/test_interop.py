@@ -7,7 +7,6 @@ import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from typing import get_args
 
 import jwt
 from cryptography.hazmat.primitives import serialization
@@ -15,7 +14,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from auth import security
 from auth.config import Settings, load_private_key
-from auth.main import RegisterIn
 
 REPO_ROOT = Path(__file__).parents[3]
 SHARED_PRIVATE = REPO_ROOT / ".state" / "jwt" / "private.pem"
@@ -77,7 +75,6 @@ def test_sub_is_a_canonical_lowercase_uuid_matching_the_credential():
 
 
 def test_role_claim_values_are_pinned():
-    assert get_args(RegisterIn.model_fields["role"].annotation) == ("candidate", "recruiter")
     for role in ("candidate", "recruiter"):
         token, public_pem = _issue(role)
         assert _verify_like_users(token, public_pem)["role"] == role

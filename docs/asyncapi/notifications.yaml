@@ -10,6 +10,12 @@ info:
     Not Kafka channels, so not documented here (they are internal to the service):
     - Valkey pub/sub `notifications:user:<recipient_id>`: the live signal, the Notification JSON, read by
       the SSE hub (`GET /stream` in `docs/openapi/notifications.yaml`).
+
+    Reconnect behaviour of that stream (not a Kafka channel): the replay for `Last-Event-ID` holds at most
+    100 items. An id older than the 30-day retention, or a replay with more than 100 pending items, is
+    answered with `400 application/problem+json` before the stream opens. The client discards
+    `Last-Event-ID`, reconnects without that header and reloads the first page. The stream emits no new
+    event for this case.
     - SQS `notifications-send` (and `notifications-send-dlq`): delivery jobs for the email worker, with
       body `{notification_id, recipient_id, type, channel: "email"}`.
     - DynamoDB table `notifications_inbox`: the per-user inbox (pk `USER#<recipient_id>`, sk

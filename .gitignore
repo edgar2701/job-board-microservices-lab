@@ -25,3 +25,17 @@ web/dist/
 
 # Playwright MCP snapshots and console logs (local tool output)
 .playwright-mcp/
+
+# Rutas privadas del lab: no se publican.
+CLAUDE.md
+.claude/
+.mcp.json
+.codegraph/
+docs/superpowers/
+docs/backlog.md
+docs/handoff.md
+docs/progress.md
+docs/working-agreement.md
+docs/es-local/
+docs/internal/
+docs/plan-validation-*.md

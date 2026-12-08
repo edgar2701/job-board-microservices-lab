@@ -76,6 +76,20 @@ class CredentialRepo:
             raise
         return credential
 
+    def upsert(self, email: str, password_hash: str, role: str) -> bool:
+        """True when the account was created, False when an existing one was updated."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO credentials (user_id, email, password_hash, role)"
+                " VALUES (%s, %s, %s, %s)"
+                " ON CONFLICT (lower(email)) DO UPDATE"
+                "   SET password_hash = EXCLUDED.password_hash,"
+                "       role = EXCLUDED.role"
+                " RETURNING (xmax = 0)",
+                (uuid4(), email, password_hash, role),
+            ).fetchone()
+        return bool(row[0])
+
     def find_by_email(self, email: str) -> Credential | None:
         with self._pool.connection() as conn:
             row = conn.execute(

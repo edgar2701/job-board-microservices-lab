@@ -11,7 +11,6 @@ import {
 import { clearStoredTheme } from '../components/ThemeToggle';
 import { ApiError, createApi, type Api, type ApiDeps } from '../lib/api';
 import { decodeClaims, isExpired, type Claims } from '../lib/jwt';
-import type { Role } from '../lib/types';
 
 // The clock and the timers are injected; the defaults below are the only real ones.
 export interface Timers {
@@ -24,7 +23,6 @@ export interface Session {
   token: string | null;
   claims: Claims | null;
   login(email: string, password: string): Promise<void>;
-  register(email: string, password: string, role: Role): Promise<void>;
   logout(): void;
   api: Api;
   timers: Timers;
@@ -174,17 +172,9 @@ export function SessionProvider(props: SessionProviderProps) {
     [api, commitToken, timers],
   );
 
-  const register = useCallback(
-    async (email: string, password: string, role: Role): Promise<void> => {
-      await api.register(email, password, role);
-      await login(email, password);
-    },
-    [api, login],
-  );
-
   const value = useMemo<Session>(
-    () => ({ token, claims, login, register, logout, api, timers, fetchFn }),
-    [token, claims, login, register, logout, api, timers, fetchFn],
+    () => ({ token, claims, login, logout, api, timers, fetchFn }),
+    [token, claims, login, logout, api, timers, fetchFn],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

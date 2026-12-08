@@ -5,6 +5,9 @@ import uuid
 import jwt
 import pytest
 
+from auth import security
+from auth.db import CredentialRepo
+
 pytestmark = pytest.mark.integration
 
 PASSWORD = "correct horse 9"
@@ -12,9 +15,11 @@ PROBLEM = "application/problem+json"
 
 
 def register(client, email="ada@example.com", password=PASSWORD, role="candidate"):
-    response = client.post("/register", json={"email": email, "password": password, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    # Registration is closed: the account is created directly in the database, as auth.provision does.
+    credential = CredentialRepo(client.app.state.deps.pool).create(
+        email, security.hash_password(password), role
+    )
+    return {"id": str(credential.user_id), "email": credential.email, "role": credential.role}
 
 
 def login(client, email="ada@example.com", password=PASSWORD):
@@ -122,17 +127,14 @@ def test_password_and_hash_never_appear_in_responses_or_logs(client, database_ur
 
     caplog.set_level(logging.DEBUG)
     secret = "Sup3r-Secret-pw-42"
-    response = client.post(
-        "/register", json={"email": "logs@example.com", "password": secret, "role": "candidate"}
-    )
-    assert response.status_code == 201
+    register(client, "logs@example.com", secret)
     login_response = login(client, "logs@example.com", secret)
     assert login_response.status_code == 200
     with psycopg.connect(database_url) as conn:
         stored_hash = conn.execute("SELECT password_hash FROM credentials").fetchone()[0]
     assert stored_hash.startswith("$argon2id$")
 
-    texts = [response.text, login_response.text, json.dumps(caplog.messages)]
+    texts = [login_response.text, json.dumps(caplog.messages)]
     texts += [record.getMessage() for record in caplog.records]
     for text in texts:
         assert secret not in text
@@ -198,3 +200,12 @@ def test_email_over_the_login_cap_is_the_same_401_without_lookup_or_hash(
     assert _without_request_id(response) == _without_request_id(reference)
     assert lookups == []
     assert calls == []
+
+
+def test_unexpected_error_is_500_without_details(client, db_pool):
+    # Moved from test_register.py: an unexpected database failure answers a bare 500 on the login path too.
+    db_pool.close()  # every query now fails with a non-validation error
+    response = login(client, "boom@example.com")
+    assert response.status_code == 500
+    assert response.json() == {"type": "about:blank", "title": "Internal Server Error", "status": 500}
+    assert "Traceback" not in response.text

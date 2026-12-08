@@ -14,7 +14,7 @@ open http://127.0.0.1:8088/
 
 `just web-dev` starts the Vite dev server on `127.0.0.1:5173`, proxying to the gateway at `127.0.0.1:8088`.
 
-Seed accounts: `seed-recruiter@example.com` and `seed-candidate@example.com`. Their password defaults to the published dummy `seed-lab-password-1`; set `SEED_PASSWORD` (8 to 128 characters) to override it. Local lab only. `just demo-clean` does not delete them.
+Seed accounts: `seed-recruiter@example.com` and `seed-candidate@example.com`, the only two accounts (`just seed` provisions them with `auth.provision`; nothing registers users). Their password defaults to the published dummy `seed-lab-password-1`; set `SEED_PASSWORD` (8 to 128 characters) to override it. Local lab only. `just demo-clean` does not delete them.
 
 ## Recipes
 
@@ -27,9 +27,9 @@ Seed accounts: `seed-recruiter@example.com` and `seed-candidate@example.com`. Th
 | `web-up` | recreates nginx | no |
 | `web-check` | `scripts/web-check.sh`; runs `npm run build`, which rewrites `web/dist`; a missing seed fails and asks for `just seed` | no |
 | `seed` | `scripts/seed.sh`, through the gateway | seed rows |
-| `web-sse-check` | live notification-stream flow through the gateway; creates demo-style users after confirmation | demo users, jobs, applications |
+| `web-sse-check` | live notification-stream flow through the gateway; logs in with the seed accounts (run `just seed` first) and creates no users | jobs, applications (under the seed accounts) |
 
-Remove the demo data created by `web-sse-check` with `just demo-clean apply`.
+`just demo-clean apply` does not remove the jobs and applications of `web-sse-check`: they stay under the seed accounts. It only removes their Search rows (marker `zq`). Do not run `apply` to clean up seed-account data (see `docs/runbook.md`).
 
 ## Stack
 
@@ -52,7 +52,7 @@ The access token is kept in `sessionStorage` under `jb.token`. A 401 from any re
 
 ## Features
 
-- Login and registration; jobs list with search and job detail; candidates apply to and withdraw from jobs.
+- Login (there is no registration; the two seed accounts come from `just seed`); jobs list with search and job detail; candidates apply to and withdraw from jobs.
 - Recruiters act on applications from the notification inbox. An `application.submitted` item opens the review by application ID, where the recruiter accepts or rejects it.
 - Recruiter review shows the job title (`GET /jobs/{job_id}`) and the applicant's public profile (`GET /users/{candidate_id}`: display name and bio; no email). A 404 on the profile shows "No profile for this applicant yet."; other failures show a failed-lookup line. Neither lookup blocks Accept or Reject. A late answer for a previous application is ignored.
 - There is no applicant list for a job and no list of all applications for recruiters: `GET /applications/` is candidate-only, and `GET /applications/{id}` is the only recruiter read.
@@ -72,7 +72,7 @@ The access token is kept in `sessionStorage` under `jb.token`. A 401 from any re
 ## Checks
 
 - `just web-check` covers the gateway: index, headers, assets, route prefixes, path handling, seed data, search, demo cleanup, and lint.
-- `just web-sse-check` covers the stream end to end through the gateway: registration and login, applications, notification delivery, `Last-Event-ID` replay, 401 and 400 responses, the 5-stream cap on one instance, and marking notifications read. The two-instance step needs `just scale-up`; the per-instance cap is then not checked.
+- `just web-sse-check` covers the stream end to end through the gateway: login with the seed accounts, applications, notification delivery, `Last-Event-ID` replay, 401 and 400 responses, the 5-stream cap on one instance, and marking notifications read. The two-instance step needs `just scale-up`; the per-instance cap is then not checked.
 - The browser client's own backoff, watchdog and expiry are covered by unit tests in `web/test/`, not by the end-to-end script.
 
 ## Known limitations

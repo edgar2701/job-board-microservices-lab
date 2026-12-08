@@ -203,13 +203,12 @@ describe('api', () => {
   it('every POST with a body sends Content-Type application/json', async () => {
     const { api, calls } = setup(() => json(application, 201));
 
-    await api.register('ana@example.com', 'pw-123', 'candidate');
     await api.login('ana@example.com', 'pw-123');
     await api.apply(JOB_ID);
     await api.decide(APP_ID, 'rejected');
 
     const withBody = calls.filter((c) => c.init.body !== undefined && c.init.body !== null);
-    expect(withBody).toHaveLength(4);
+    expect(withBody).toHaveLength(3);
     for (const call of withBody) {
       expect(call.init.method).toBe('POST');
       expect(new Headers(call.init.headers).get('Content-Type')).toBe('application/json');

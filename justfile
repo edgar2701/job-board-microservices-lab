@@ -278,8 +278,17 @@ auth-run:
         uv run --project services/auth opentelemetry-instrument \
         uvicorn auth.main:build_app --factory --host 127.0.0.1 --port 8081 --no-access-log )
 
-# Demo: register a recruiter, log in, create the Users profile with the token, read it back.
-# Needs `just auth-run` (127.0.0.1:8081) and `just users-run` (127.0.0.1:8082). Passwords are generated here and never printed.
+# Create or update the two lab accounts (hybrid mode). Needs `just db-role auth` first.
+# The password comes from SEED_PASSWORD (default: the published dummy) on stdin; it is never printed or passed as an argument.
+auth-provision:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -n "$(grep -E '^AUTH_DATABASE_URL=.' .env.host 2>/dev/null || true)" ] || { echo "auth-provision: AUTH_DATABASE_URL is not set in .env.host: run just db-role auth"; exit 1; }
+    printf '%s' "${SEED_PASSWORD:-seed-lab-password-1}" | ( set -a; . ./.env.host; set +a; export DATABASE_URL="$AUTH_DATABASE_URL"; exec uv run --project services/auth python -m auth.provision )
+
+# Demo: log in as the seed recruiter, create the Users profile (201 or 409), read it back by the token's sub.
+# Needs `just seed` (containers) or `just auth-provision` (hybrid) first, plus `just auth-run` (127.0.0.1:8081) and `just users-run` (127.0.0.1:8082).
+# The password is never a process argument.
 auth-demo:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -287,29 +296,26 @@ auth-demo:
     users=http://127.0.0.1:8082
     curl -s -o /dev/null --max-time 2 "$auth/health" || { echo "auth-demo: Auth is not listening on 127.0.0.1:8081: run just auth-run"; exit 1; }
     curl -s -o /dev/null --max-time 2 "$users/health" || { echo "auth-demo: Users is not listening on 127.0.0.1:8082: run just users-run"; exit 1; }
-    email="demo-$(openssl rand -hex 6)@example.com"
-    pw="$(openssl rand -hex 16)"
+    seed_pw="${SEED_PASSWORD:-seed-lab-password-1}"
+    email="seed-recruiter@example.com"
     # Bodies go through stdin and the Bearer header through a curl config, so neither appears in argv.
-    reg=$(jq -cn --arg e "$email" --arg p "$pw" '{email:$e,password:$p,role:"recruiter"}' | curl -s -w '\n%{http_code}' -H 'Content-Type: application/json' --data-binary @- "$auth/register")
-    code=${reg##*$'\n'}; body=${reg%$'\n'*}
-    echo "register  POST $auth/register -> $code"
-    [ "$code" = 201 ] || { echo "auth-demo: register failed: $(printf '%s' "$body" | jq -r '.detail // .title // "no detail"' 2>/dev/null || true)"; exit 1; }
-    login=$(jq -cn --arg e "$email" --arg p "$pw" '{email:$e,password:$p}' | curl -s -w '\n%{http_code}' -H 'Content-Type: application/json' --data-binary @- "$auth/login")
+    login=$(printf '%s' "$seed_pw" | jq -Rsc --arg e "$email" '{email:$e,password:.}' | curl -s -w '\n%{http_code}' -H 'Content-Type: application/json' --data-binary @- "$auth/login")
     code=${login##*$'\n'}; body=${login%$'\n'*}
     echo "login     POST $auth/login -> $code"
-    [ "$code" = 200 ] || { echo "auth-demo: login failed"; exit 1; }
+    [ "$code" = 200 ] || { echo "auth-demo: login failed: run just seed or just auth-provision first"; exit 1; }
     token=$(printf '%s' "$body" | jq -r '.access_token')
-    created=$(jq -cn --arg e "$email" '{email:$e,display_name:"Demo Recruiter"}' | curl -s -w '\n%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") -H 'Content-Type: application/json' --data-binary @- "$users/")
+    # The profile id is the token's sub claim (base64url payload, decoded here).
+    sub=$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+' | awk '{ n=length($0)%4; if (n==2) $0=$0"=="; else if (n==3) $0=$0"="; printf "%s", $0 }' | openssl base64 -d -A | jq -r '.sub')
+    created=$(jq -cn --arg e "$email" '{email:$e,display_name:"Seed Recruiter"}' | curl -s -w '\n%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") -H 'Content-Type: application/json' --data-binary @- "$users/")
     code=${created##*$'\n'}; body=${created%$'\n'*}
     echo "users     POST $users/ -> $code"
-    [ "$code" = 201 ] || { echo "auth-demo: Users create failed: $(printf '%s' "$body" | jq -r '.detail // .title // "no detail"' 2>/dev/null || true)"; exit 1; }
-    id=$(printf '%s' "$body" | jq -r '.id')
-    fetched=$(curl -s -w '\n%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") "$users/$id")
+    [ "$code" = 201 ] || [ "$code" = 409 ] || { echo "auth-demo: Users create failed: $(printf '%s' "$body" | jq -r '.detail // .title // "no detail"' 2>/dev/null || true)"; exit 1; }
+    fetched=$(curl -s -w '\n%{http_code}' -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") "$users/$sub")
     code=${fetched##*$'\n'}
-    echo "users     GET  $users/$id -> $code"
+    echo "users     GET  $users/$sub -> $code"
     [ "$code" = 200 ] || { echo "auth-demo: Users get failed"; exit 1; }
-    echo "auth-demo: OK (profile $id, email $email)"
-    echo "look in Jaeger http://127.0.0.1:16686 for services 'auth' and 'users'; Kafka topic users.events carries user.created"
+    echo "auth-demo: OK (profile $sub, account $email)"
+    echo "look in Jaeger http://127.0.0.1:16686 for services 'auth' and 'users'"
 
 # Users service tests (Testcontainers needs the Colima socket from scripts/env.sh). Only KAFKA_BOOTSTRAP_SERVERS
 # is taken from .env.host; the rest of the file is not exported to the JVM.
@@ -411,7 +417,8 @@ jobs-run:
         JWT_PUBLIC_KEY_FILE="$PWD/.state/jwt/public.pem" \
         services/jobs/bin/jobs )
 
-# Demo: recruiter publishes a job, candidate reads it (403 on create), recruiter closes it. Needs auth-run and jobs-run.
+# Demo: seed recruiter publishes a job, seed candidate reads it (403 on create), recruiter closes it.
+# Needs `just seed` (containers) or `just auth-provision` (hybrid) first, plus auth-run and jobs-run. Creates a job, never a user.
 jobs-demo:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -434,29 +441,19 @@ jobs-demo:
       fi
     }
     detail() { printf '%s' "$1" | jq -r '.detail // .title // "no detail"' 2>/dev/null || true; }
-    email_r="recruiter-$(openssl rand -hex 6)@example.com"
-    email_c="candidate-$(openssl rand -hex 6)@example.com"
-    pw_r="$(openssl rand -hex 16)"
-    pw_c="$(openssl rand -hex 16)"
+    seed_pw="${SEED_PASSWORD:-seed-lab-password-1}"
+    email_r="seed-recruiter@example.com"
+    email_c="seed-candidate@example.com"
 
-    reg=$(call POST "$auth/register" "" "$(jq -cn --arg e "$email_r" --arg p "$pw_r" '{email:$e,password:$p,role:"recruiter"}')")
-    code=${reg##*$'\n'}; body=${reg%$'\n'*}
-    echo "register  POST $auth/register (recruiter) -> $code"
-    [ "$code" = 201 ] || { echo "jobs-demo: recruiter register failed: $(detail "$body")"; exit 1; }
-    reg=$(call POST "$auth/register" "" "$(jq -cn --arg e "$email_c" --arg p "$pw_c" '{email:$e,password:$p,role:"candidate"}')")
-    code=${reg##*$'\n'}; body=${reg%$'\n'*}
-    echo "register  POST $auth/register (candidate) -> $code"
-    [ "$code" = 201 ] || { echo "jobs-demo: candidate register failed: $(detail "$body")"; exit 1; }
-
-    login=$(call POST "$auth/login" "" "$(jq -cn --arg e "$email_r" --arg p "$pw_r" '{email:$e,password:$p}')")
+    login=$(call POST "$auth/login" "" "$(printf '%s' "$seed_pw" | jq -Rsc --arg e "$email_r" '{email:$e,password:.}')")
     code=${login##*$'\n'}; body=${login%$'\n'*}
-    echo "login     POST $auth/login (recruiter) -> $code"
-    [ "$code" = 200 ] || { echo "jobs-demo: recruiter login failed"; exit 1; }
+    echo "login     POST $auth/login (seed recruiter) -> $code"
+    [ "$code" = 200 ] || { echo "jobs-demo: seed recruiter login failed: run just seed or just auth-provision first"; exit 1; }
     token_r=$(printf '%s' "$body" | jq -r '.access_token')
-    login=$(call POST "$auth/login" "" "$(jq -cn --arg e "$email_c" --arg p "$pw_c" '{email:$e,password:$p}')")
+    login=$(call POST "$auth/login" "" "$(printf '%s' "$seed_pw" | jq -Rsc --arg e "$email_c" '{email:$e,password:.}')")
     code=${login##*$'\n'}; body=${login%$'\n'*}
-    echo "login     POST $auth/login (candidate) -> $code"
-    [ "$code" = 200 ] || { echo "jobs-demo: candidate login failed"; exit 1; }
+    echo "login     POST $auth/login (seed candidate) -> $code"
+    [ "$code" = 200 ] || { echo "jobs-demo: seed candidate login failed: run just seed or just auth-provision first"; exit 1; }
     token_c=$(printf '%s' "$body" | jq -r '.access_token')
 
     job_body=$(jq -cn '{title:"Demo backend engineer",description:"Created by just jobs-demo.",company:"Demo Company",location:"Remote"}')
@@ -526,7 +523,8 @@ search-run:
       export DATABASE_URL="$SEARCH_DATABASE_URL"
       exec env PORT=8085 OTEL_SERVICE_NAME=search JWT_PUBLIC_KEY_FILE="$PWD/.state/jwt/public.pem" services/search/bin/search )
 
-# Search demo via the gateway (job with a unique title word, found by both roles, 401 and 400 checks, gone once closed); needs Search behind the gateway
+# Search demo via the gateway (job with a unique title word, found by both roles, 401 and 400 checks, gone once closed); needs Search behind the gateway.
+# Logs in with the seed recruiter and seed candidate: run `just seed` (containers) or `just auth-provision` (hybrid) first. Creates a job, never a user.
 search-demo:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -563,30 +561,21 @@ search-demo:
         sleep 0.5
       done
     }
-    email_r="recruiter-$(openssl rand -hex 6)@example.com"
-    email_c="candidate-$(openssl rand -hex 6)@example.com"
-    pw_r="$(openssl rand -hex 16)"
-    pw_c="$(openssl rand -hex 16)"
+    seed_pw="${SEED_PASSWORD:-seed-lab-password-1}"
+    email_r="seed-recruiter@example.com"
+    email_c="seed-candidate@example.com"
     word="zq$(openssl rand -hex 6)"
 
-    reg=$(call POST "$auth/register" "" "$(jq -cn --arg e "$email_r" --arg p "$pw_r" '{email:$e,password:$p,role:"recruiter"}')")
-    code=${reg##*$'\n'}; body=${reg%$'\n'*}
-    echo "register  POST $auth/register (recruiter) -> $code"
-    [ "$code" = 201 ] || { echo "search-demo: recruiter register failed: $(detail "$body")"; exit 1; }
-    reg=$(call POST "$auth/register" "" "$(jq -cn --arg e "$email_c" --arg p "$pw_c" '{email:$e,password:$p,role:"candidate"}')")
-    code=${reg##*$'\n'}; body=${reg%$'\n'*}
-    echo "register  POST $auth/register (candidate) -> $code"
-    [ "$code" = 201 ] || { echo "search-demo: candidate register failed: $(detail "$body")"; exit 1; }
-
-    login=$(call POST "$auth/login" "" "$(jq -cn --arg e "$email_r" --arg p "$pw_r" '{email:$e,password:$p}')")
+    login=$(call POST "$auth/login" "" "$(printf '%s' "$seed_pw" | jq -Rsc --arg e "$email_r" '{email:$e,password:.}')")
     code=${login##*$'\n'}; body=${login%$'\n'*}
-    echo "login     POST $auth/login (recruiter) -> $code"
-    [ "$code" = 200 ] || { echo "search-demo: recruiter login failed"; exit 1; }
+    echo "login     POST $auth/login (seed recruiter) -> $code"
+    [ "$code" = 200 ] || { echo "search-demo: seed recruiter login failed: run just seed or just auth-provision first"; exit 1; }
     token_r=$(printf '%s' "$body" | jq -r '.access_token')
-    login=$(call POST "$auth/login" "" "$(jq -cn --arg e "$email_c" --arg p "$pw_c" '{email:$e,password:$p}')")
+    login=$(call POST "$auth/login" "" "$(printf '%s' "$seed_pw" | jq -Rsc --arg e "$email_c" '{email:$e,password:.}')")
     code=${login##*$'\n'}; body=${login%$'\n'*}
-    echo "login     POST $auth/login (candidate) -> $code"
-    [ "$code" = 200 ] || { echo "search-demo: candidate login failed"; exit 1; }
+    echo "login     POST $auth/login (seed candidate) -> $code"
+    [ "$code" = 200 ] || { echo "search-demo: seed candidate login failed: run just seed or just auth-provision first"; exit 1; }
+    token_c=$(printf '%s' "$body" | jq -r '.access_token')
     token_c=$(printf '%s' "$body" | jq -r '.access_token')
 
     job_body=$(jq -cn --arg t "$word engineer" '{title:$t,description:"Created by just search-demo.",company:"Demo Company",location:"Remote"}')
@@ -655,7 +644,8 @@ applications-run:
         JAVA_OPTS="-Xmx256m -javaagent:$PWD/services/applications/build/otel/opentelemetry-javaagent.jar -Dotel.javaagent.logging=application -Dotel.instrumentation.kafka.producer-propagation.enabled=false" \
         services/applications/build/install/applications/bin/applications )
 
-# Demo: recruiter job, candidate apply (retried on replica lag), 409 on repeat, accept, 403 on candidate decision
+# Demo: recruiter job, candidate apply (retried on replica lag), 409 on repeat, accept, 403 on candidate decision.
+# Uses the seed recruiter and seed candidate: run `just seed` (containers) or `just auth-provision` (hybrid) first. Creates jobs and applications, never users.
 applications-demo:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -680,29 +670,19 @@ applications-demo:
       fi
     }
     detail() { printf '%s' "$1" | jq -r '.detail // .title // "no detail"' 2>/dev/null || true; }
-    email_r="demo-recruiter-$(openssl rand -hex 6)@example.com"
-    email_c="demo-candidate-$(openssl rand -hex 6)@example.com"
-    pw_r="$(openssl rand -hex 16)"
-    pw_c="$(openssl rand -hex 16)"
+    seed_pw="${SEED_PASSWORD:-seed-lab-password-1}"
+    email_r="seed-recruiter@example.com"
+    email_c="seed-candidate@example.com"
 
-    reg=$(call POST "$auth/register" "" "$(printf '{"email":"%s","password":"%s","role":"recruiter"}' "$email_r" "$pw_r")")
-    code=${reg##*$'\n'}; body=${reg%$'\n'*}
-    echo "register  POST $auth/register (recruiter) -> $code"
-    [ "$code" = 201 ] || { echo "applications-demo: recruiter register failed: $(detail "$body")"; exit 1; }
-    reg=$(call POST "$auth/register" "" "$(printf '{"email":"%s","password":"%s","role":"candidate"}' "$email_c" "$pw_c")")
-    code=${reg##*$'\n'}; body=${reg%$'\n'*}
-    echo "register  POST $auth/register (candidate) -> $code"
-    [ "$code" = 201 ] || { echo "applications-demo: candidate register failed: $(detail "$body")"; exit 1; }
-
-    login=$(call POST "$auth/login" "" "$(printf '{"email":"%s","password":"%s"}' "$email_r" "$pw_r")")
+    login=$(call POST "$auth/login" "" "$(printf '%s' "$seed_pw" | jq -Rsc --arg e "$email_r" '{email:$e,password:.}')")
     code=${login##*$'\n'}; body=${login%$'\n'*}
-    echo "login     POST $auth/login (recruiter) -> $code"
-    [ "$code" = 200 ] || { echo "applications-demo: recruiter login failed"; exit 1; }
+    echo "login     POST $auth/login (seed recruiter) -> $code"
+    [ "$code" = 200 ] || { echo "applications-demo: seed recruiter login failed: run just seed or just auth-provision first"; exit 1; }
     token_r=$(printf '%s' "$body" | jq -r '.access_token')
-    login=$(call POST "$auth/login" "" "$(printf '{"email":"%s","password":"%s"}' "$email_c" "$pw_c")")
+    login=$(call POST "$auth/login" "" "$(printf '%s' "$seed_pw" | jq -Rsc --arg e "$email_c" '{email:$e,password:.}')")
     code=${login##*$'\n'}; body=${login%$'\n'*}
-    echo "login     POST $auth/login (candidate) -> $code"
-    [ "$code" = 200 ] || { echo "applications-demo: candidate login failed"; exit 1; }
+    echo "login     POST $auth/login (seed candidate) -> $code"
+    [ "$code" = 200 ] || { echo "applications-demo: seed candidate login failed: run just seed or just auth-provision first"; exit 1; }
     token_c=$(printf '%s' "$body" | jq -r '.access_token')
 
     job_body='{"title":"Demo backend engineer","description":"Created by just applications-demo.","company":"Demo Company","location":"Remote"}'
@@ -756,9 +736,10 @@ applications-demo:
     echo "Kafka topic applications.events carries application.submitted and application.accepted: kcat -C -b 127.0.0.1:9092 -t applications.events -o beginning -e -f '%k|%s\\n'"
     echo "consumer lag of jobs.events in Applications: just lag applications.jobs"
 
-# End-to-end demo: two users with Users profiles, a job, an application, live SSE notifications
-# to both sides, the inboxes, and a read. Needs the five services listening (auth, users, jobs, applications,
-# notifications). Passwords are generated here and never printed; bodies and Bearer tokens never go into argv.
+# End-to-end demo with the two seed accounts: profiles (201 or 409), a job, an application, live SSE notifications
+# to both sides, the inboxes, and a read. Needs `just seed` (containers) or `just auth-provision` (hybrid) first, and the
+# five services listening (auth, users, jobs, applications, notifications). Creates a job and an application, never a user.
+# The password comes from SEED_PASSWORD on stdin; bodies and Bearer tokens never go into argv.
 demo:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -814,21 +795,29 @@ demo:
     stream_r=""; stream_c=""
     trap 'kill "$stream_r" "$stream_c" 2>/dev/null || true; rm -rf "$dir"' EXIT
 
-    email_r="demo-recruiter-$(openssl rand -hex 6)@example.com"
-    email_c="demo-candidate-$(openssl rand -hex 6)@example.com"
-    pw_r="$(openssl rand -hex 16)"
-    pw_c="$(openssl rand -hex 16)"
-    expect "register  POST $auth/register (recruiter)" 201 "$(call POST "$auth/register" "" "$(printf '{"email":"%s","password":"%s","role":"recruiter"}' "$email_r" "$pw_r")")" >/dev/null
-    expect "register  POST $auth/register (candidate)" 201 "$(call POST "$auth/register" "" "$(printf '{"email":"%s","password":"%s","role":"candidate"}' "$email_c" "$pw_c")")" >/dev/null
-    body=$(expect "login     POST $auth/login (recruiter)" 200 "$(call POST "$auth/login" "" "$(printf '{"email":"%s","password":"%s"}' "$email_r" "$pw_r")")")
+    # token_sub TOKEN: the profile id is the token's sub claim (base64url payload, decoded here).
+    token_sub() { printf '%s' "$1" | cut -d. -f2 | tr '_-' '/+' | awk '{ n=length($0)%4; if (n==2) $0=$0"=="; else if (n==3) $0=$0"="; printf "%s", $0 }' | openssl base64 -d -A | jq -r '.sub'; }
+    # The two seed accounts exist after `just seed` or `just auth-provision`; the password is read from SEED_PASSWORD and sent on stdin.
+    seed_pw="${SEED_PASSWORD:-seed-lab-password-1}"
+    email_r="seed-recruiter@example.com"
+    email_c="seed-candidate@example.com"
+    body=$(expect "login     POST $auth/login (seed recruiter)" 200 "$(call POST "$auth/login" "" "$(printf '%s' "$seed_pw" | jq -Rsc --arg e "$email_r" '{email:$e,password:.}')")")
     token_r=$(printf '%s' "$body" | jq -r '.access_token')
-    body=$(expect "login     POST $auth/login (candidate)" 200 "$(call POST "$auth/login" "" "$(printf '{"email":"%s","password":"%s"}' "$email_c" "$pw_c")")")
+    body=$(expect "login     POST $auth/login (seed candidate)" 200 "$(call POST "$auth/login" "" "$(printf '%s' "$seed_pw" | jq -Rsc --arg e "$email_c" '{email:$e,password:.}')")")
     token_c=$(printf '%s' "$body" | jq -r '.access_token')
-
-    body=$(expect "profile   POST $users/ (recruiter, Ana Recruiter)" 201 "$(call POST "$users/" "$token_r" '{"email":"'"$email_r"'","display_name":"Ana Recruiter"}')")
-    recruiter_id=$(printf '%s' "$body" | jq -r '.id')
-    body=$(expect "profile   POST $users/ (candidate, Beto Candidate)" 201 "$(call POST "$users/" "$token_c" '{"email":"'"$email_c"'","display_name":"Beto Candidate"}')")
-    candidate_id=$(printf '%s' "$body" | jq -r '.id')
+    recruiter_id=$(token_sub "$token_r")
+    candidate_id=$(token_sub "$token_c")
+    # Profile create answers 201 (new) or 409 (already there); either way the profile is read back for its display_name.
+    res=$(call POST "$users/" "$token_r" '{"email":"'"$email_r"'","display_name":"Seed Recruiter"}')
+    code=${res##*$'\n'}
+    echo "profile   POST $users/ (seed recruiter) -> $code"
+    [ "$code" = 201 ] || [ "$code" = 409 ] || { echo "demo: recruiter profile failed: $(detail "${res%$'\n'*}")"; exit 1; }
+    res=$(call POST "$users/" "$token_c" '{"email":"'"$email_c"'","display_name":"Seed Candidate"}')
+    code=${res##*$'\n'}
+    echo "profile   POST $users/ (seed candidate) -> $code"
+    [ "$code" = 201 ] || [ "$code" = 409 ] || { echo "demo: candidate profile failed: $(detail "${res%$'\n'*}")"; exit 1; }
+    recruiter_name=$(expect "profile   GET $users/$recruiter_id (seed recruiter)" 200 "$(call GET "$users/$recruiter_id" "$token_r" "")" | jq -r '.display_name')
+    candidate_name=$(expect "profile   GET $users/$candidate_id (seed candidate)" 200 "$(call GET "$users/$candidate_id" "$token_c" "")" | jq -r '.display_name')
 
     body=$(expect "create    POST $jobs/ (recruiter)" 201 "$(call POST "$jobs/" "$token_r" '{"title":"Demo backend engineer","description":"Created by just demo.","company":"Demo Company","location":"Remote"}')")
     job_id=$(printf '%s' "$body" | jq -r '.id')
@@ -854,7 +843,7 @@ demo:
 
     frame=$(wait_frame "$dir/recruiter.sse" application.submitted) || { echo "demo: the recruiter's stream showed no application.submitted within 10 s"; exit 1; }
     actor=$(printf '%s' "$frame" | jq -r '.actor_name')
-    [ "$actor" = "Beto Candidate" ] || { echo "demo: the submitted frame has actor_name '$actor', expected 'Beto Candidate'"; exit 1; }
+    [ "$actor" = "$candidate_name" ] || { echo "demo: the submitted frame has actor_name '$actor', expected '$candidate_name'"; exit 1; }
     submitted_id=$(printf '%s' "$frame" | jq -r '.id')
     echo "live      recruiter stream: id $submitted_id, application.submitted, actor_name \"$actor\""
 
@@ -862,7 +851,7 @@ demo:
 
     frame=$(wait_frame "$dir/candidate.sse" application.accepted) || { echo "demo: the candidate's stream showed no application.accepted within 10 s"; exit 1; }
     actor=$(printf '%s' "$frame" | jq -r '.actor_name')
-    [ "$actor" = "Ana Recruiter" ] || { echo "demo: the accepted frame has actor_name '$actor', expected 'Ana Recruiter'"; exit 1; }
+    [ "$actor" = "$recruiter_name" ] || { echo "demo: the accepted frame has actor_name '$actor', expected '$recruiter_name'"; exit 1; }
     accepted_id=$(printf '%s' "$frame" | jq -r '.id')
     echo "live      candidate stream: id $accepted_id, application.accepted, actor_name \"$actor\""
 
@@ -885,7 +874,11 @@ demo:
     echo "Kafka topic applications.events carries application.submitted and application.accepted: kcat -C -b 127.0.0.1:9092 -t applications.events -o beginning -e -f '%k|%s\\n'"
     echo "consumer lag of the Notifications consumer: just lag notifications.applications"
 
-# Remove the rows the demo recipes created (credentials e-mail regex only). Dry-run by default; `just demo-clean apply` deletes.
+# Removes the demo rows whose credentials e-mail matches demo-/recruiter-/candidate- plus 12 hex (the accounts of the old
+# demos). It does NOT remove the seed accounts (seed-recruiter, seed-candidate), so the jobs and applications the demos and
+# web-sse-check create under them stay in place. Search rows marked zq or company 'Demo Company' are removed, which leaves
+# those jobs out of search. Do not run `apply` to clean up seed-account data (see docs/runbook.md).
+# Dry-run by default; `just demo-clean apply` deletes.
 demo-clean mode='dry-run':
     bash scripts/demo-clean.sh "{{mode}}"
 
@@ -933,3 +926,7 @@ notifications-run:
         uv run --project services/notifications opentelemetry-instrument \
         uvicorn notifications.main:build_app --factory \
         --host 127.0.0.1 --port 8086 --no-access-log --timeout-graceful-shutdown 5 )
+
+# Copies the committed tree to training-public and commits there. Never pushes.
+publish-public:
+    bash scripts/publish-public.sh

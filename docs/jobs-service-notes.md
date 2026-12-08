@@ -8,7 +8,7 @@
 
 ## Demo
 
-`just jobs-demo` needs `just auth-run` and `just jobs-run` to be running. It registers a recruiter and a candidate through Auth (random `@example.com` emails; passwords are never printed), the recruiter publishes a job, the candidate lists and reads it, the candidate's create gets 403, and the recruiter closes it. It prints each status and where to look. It aborts when Auth or Jobs is not listening. Each run creates new users and a job.
+`just jobs-demo` needs `just auth-run` and `just jobs-run` to be running. It logs in with the seed recruiter and seed candidate (`just seed` or `just auth-provision` must have run; passwords are never printed), the recruiter publishes a job, the candidate lists and reads it, the candidate's create gets 403, and the recruiter closes it. It prints each status and where to look. It aborts when Auth or Jobs is not listening. Each run creates a job (never a user).
 
 ## Endpoints (root paths; the gateway strips `/jobs/`)
 

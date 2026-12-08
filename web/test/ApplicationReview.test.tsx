@@ -90,7 +90,6 @@ function job(title: string): Job {
 // Defaults: an applicant with a profile, a job with a title, a submitted application.
 function fakeApi(): FakeApi {
   return {
-    register: vi.fn<Api['register']>(async () => ({ id: 'u-new', email: 'new@example.com', role: 'candidate' })),
     login: vi.fn<Api['login']>(async () => ({ access_token: 'not-a-jwt', expires_in: 3600 })),
     listJobs: vi.fn<Api['listJobs']>(async () => ({ items: [], next_cursor: null })),
     getJob: vi.fn<Api['getJob']>(async () => job('Backend Engineer')),

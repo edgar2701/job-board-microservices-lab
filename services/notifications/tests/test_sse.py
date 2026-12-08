@@ -6,6 +6,7 @@ import json
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -18,13 +19,24 @@ from notifications.resilience import CircuitBreaker
 from notifications.sse import MAX_STREAMS_PER_USER, QUEUE_MAX, Hub, TooManyStreams, event_stream, fetch_replay
 from notifications.users_client import UsersClient
 
+
+def iso(epoch: float) -> str:
+    """An ISO UTC time with milliseconds, the form the notification ids are made from."""
+    return datetime.fromtimestamp(epoch, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def ago(days: float) -> str:
+    """The time `days` days before now. The replay retention counts from now, so the replay fixtures are relative."""
+    return iso(time.time() - days * 86400)
+
+
 OCCURRED = "2026-11-25T14:03:09.123Z"
 RECIPIENT = "c0ffee00-0000-4000-8000-0000000000aa"
 OTHER = "c0ffee00-0000-4000-8000-0000000000bb"
 ACTOR = "1b2c3d4e-3333-4444-8555-666677778888"
 ACTOR_NAME = "Beto Candidate"
 TOKEN = "eyJhbGciOiJSUzI1NiJ9.reader-token.sig"
-LAST = make_notification_id("2026-11-25T13:00:00.000Z", "ffffffff-0000-4000-8000-000000000000")
+LAST = make_notification_id(ago(2), "ffffffff-0000-4000-8000-000000000000")
 EV = {c: f"{c * 8}-0000-4000-8000-000000000001" for c in "abcd"}
 
 
@@ -78,12 +90,13 @@ class FakeInbox:
         self.release = release
         self.calls: list = []
 
-    def query_after(self, user_id, last_id):
+    def query_after(self, user_id, last_id, limit=None):
         self.calls.append((user_id, last_id))
         if self.ready is not None:
             self.ready.set()
             self.release.wait(5)
-        return [item for item in self.items if item["sk"] > f"N#{last_id}"]
+        matches = [item for item in self.items if item["sk"] > f"N#{last_id}"]
+        return matches if limit is None else matches[: limit + 1]
 
 
 def claims(exp_in: float = 3600, user: str = RECIPIENT) -> Claims:
@@ -119,6 +132,7 @@ class FakeClock:
 
 
 EXP = 1_800_000_000  # a fixed token exp (NumericDate) for the clock tests
+T0 = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC).timestamp()  # a fixed "now" for the tests that inject a clock
 
 
 def clock_claims(exp: int) -> Claims:
@@ -328,30 +342,62 @@ async def test_a_quiet_stream_sends_a_heartbeat_comment_on_the_interval():
 
 async def test_replay_then_live_without_a_gap_or_a_duplicate_when_a_live_event_arrives_during_the_replay():
     ready, release = threading.Event(), threading.Event()
-    a, b = stored(EV["a"], "2026-11-25T14:00:00.000Z"), stored(EV["b"], "2026-11-25T14:01:00.000Z")
+    base = time.time() - 86400
+    a, b = stored(EV["a"], iso(base)), stored(EV["b"], iso(base + 60))
     inbox = FakeInbox(items=[a, b], ready=ready, release=release)
     hub = Hub(FakeRedis())
     sub = hub.subscribe(RECIPIENT)
     replay_task = asyncio.create_task(fetch_replay(inbox, FakeNames(), claims(), LAST))
     await asyncio.to_thread(ready.wait, 5)
     # Forced ordering: while the replay query runs, B (already in the replay) and C (new) reach the live queue.
-    hub.dispatch(RECIPIENT, payload(EV["b"], occurred="2026-11-25T14:01:00.000Z"))
-    hub.dispatch(RECIPIENT, payload(EV["c"], occurred="2026-11-25T14:02:00.000Z"))
+    hub.dispatch(RECIPIENT, payload(EV["b"], occurred=iso(base + 60)))
+    hub.dispatch(RECIPIENT, payload(EV["c"], occurred=iso(base + 120)))
     release.set()
     gen = stream(hub, sub, replay=await replay_task)
     ids = [f["id"] for f in frames_of(await collect(gen, 3))]
-    assert ids == [a["sk"][2:], b["sk"][2:], nid(EV["c"], "2026-11-25T14:02:00.000Z")]
+    assert ids == [a["sk"][2:], b["sk"][2:], nid(EV["c"], iso(base + 120))]
     assert inbox.calls == [(RECIPIENT, LAST)]
 
 
 async def test_an_out_of_order_live_event_older_than_a_replayed_one_is_still_delivered():
-    b = stored(EV["b"], "2026-11-25T14:05:00.000Z")
+    base = time.time() - 86400
+    b = stored(EV["b"], iso(base + 300))
     hub = Hub(FakeRedis())
     sub = hub.subscribe(RECIPIENT)
     gen = stream(hub, sub, replay=await replay_for([b]))
-    hub.dispatch(RECIPIENT, payload(EV["a"], occurred="2026-11-25T14:00:00.000Z"))  # older id, arrives late
+    hub.dispatch(RECIPIENT, payload(EV["a"], occurred=iso(base)))  # older id, arrives late
     ids = [f["id"] for f in frames_of(await collect(gen, 2))]
-    assert ids == [b["sk"][2:], nid(EV["a"], "2026-11-25T14:00:00.000Z")]
+    assert ids == [b["sk"][2:], nid(EV["a"], iso(base))]
+
+
+# The replay bound (at most 100 items) and the retention (30 days from now).
+
+
+def pending(count: int, base: float) -> list[dict]:
+    """`count` stored items one second apart from `base`: the replay a Last-Event-ID older than them would get."""
+    return [stored(f"{n:08x}-0000-4000-8000-{n:012x}", iso(base + n)) for n in range(count)]
+
+
+async def test_replay_with_100_pending_items_is_delivered():
+    replay = await replay_for(pending(100, time.time() - 86400))
+    assert len(replay) == 100
+
+
+async def test_replay_with_101_pending_items_raises_replay_unavailable():
+    from notifications import sse
+
+    with pytest.raises(sse.ReplayUnavailable):
+        await replay_for(pending(101, time.time() - 86400))
+
+
+async def test_replay_of_an_id_older_than_the_ttl_raises_without_querying():
+    from notifications import sse
+
+    inbox = FakeInbox()
+    last = make_notification_id(iso(T0 - 31 * 86400), EV["a"])
+    with pytest.raises(sse.ReplayUnavailable):
+        await fetch_replay(inbox, FakeNames(), clock_claims(EXP), last, FakeClock(T0))
+    assert inbox.calls == []
 
 
 async def test_the_stream_ends_when_the_token_expires_and_releases_the_slot():
@@ -527,6 +573,20 @@ class FailingQuery:
         raise self.error
 
 
+def test_the_stream_route_answers_400_and_frees_the_slot_when_replay_is_unavailable(make_app, mint):
+    # The token expires in 2 s so that, if the route wrongly opened the stream, the test ends by itself.
+    hub = Hub(FakeRedis())
+    app = make_app(hub=hub, inbox=FakeInbox(), users_client=FakeNames())
+    token = mint(set={"sub": RECIPIENT, "exp": int(time.time()) + 2})
+    response = TestClient(app).get(
+        "/stream", headers={"Authorization": f"Bearer {token}", "Last-Event-ID": nid(EV["a"], ago(31))}
+    )
+    assert response.status_code == 400
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert response.json()["detail"] == "Last-Event-ID can no longer be replayed"
+    assert hub.streams(RECIPIENT) == 0
+
+
 OUTAGE_MARKER = "endpoint-marker-7d1e"
 
 
@@ -536,7 +596,7 @@ def test_a_dynamodb_outage_on_the_replay_is_503_before_the_stream_opens_and_free
     app = make_app(hub=hub, inbox=InboxStore(FailingQuery(outage), "t"), users_client=FakeNames())
     token = mint(set={"sub": RECIPIENT})
     response = TestClient(app, raise_server_exceptions=False).get(
-        "/stream", headers={"Authorization": f"Bearer {token}", "Last-Event-ID": nid(EV["a"])}
+        "/stream", headers={"Authorization": f"Bearer {token}", "Last-Event-ID": nid(EV["a"], ago(1))}
     )
     assert response.status_code == 503
     assert response.headers["retry-after"] == "2"
@@ -551,7 +611,7 @@ def test_a_generic_error_on_the_replay_is_500_and_frees_the_slot(make_app, mint)
     app = make_app(hub=hub, inbox=InboxStore(FailingQuery(RuntimeError("internal secret detail")), "t"), users_client=FakeNames())
     token = mint(set={"sub": RECIPIENT})
     response = TestClient(app, raise_server_exceptions=False).get(
-        "/stream", headers={"Authorization": f"Bearer {token}", "Last-Event-ID": nid(EV["a"])}
+        "/stream", headers={"Authorization": f"Bearer {token}", "Last-Event-ID": nid(EV["a"], ago(1))}
     )
     assert response.status_code == 500
     assert "internal secret detail" not in response.text

@@ -179,8 +179,9 @@ class InboxStore:
         last = page[-1]
         return page, {"pk": last["pk"], "sk": last["sk"]}
 
-    def query_after(self, user_id: str, last_id: str) -> list[dict[str, Any]]:
-        """Ascending items after last_id, read consistently, every page."""
+    def query_after(self, user_id: str, last_id: str, limit: int | None = None) -> list[dict[str, Any]]:
+        """Ascending items after last_id, read consistently. Without limit, every page. With limit, at most
+        limit + 1 items: each request asks DynamoDB only for what is still missing, and paging stops at once."""
         parse_notification_id(last_id)
         items: list[dict[str, Any]] = []
         key = None
@@ -195,11 +196,15 @@ class InboxStore:
                 "ScanIndexForward": True,
                 "ConsistentRead": True,
             }
+            if limit is not None:
+                kwargs["Limit"] = limit + 1 - len(items)
             if key is not None:
                 kwargs["ExclusiveStartKey"] = key
             response = self._ddb.query(**kwargs)
             items += [_unmarshal(attrs) for attrs in response.get("Items", [])]
             key = response.get("LastEvaluatedKey")
+            if limit is not None and len(items) > limit:
+                return items[: limit + 1]
             if not key:
                 return items
 

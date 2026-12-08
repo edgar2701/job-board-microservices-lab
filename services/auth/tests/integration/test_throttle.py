@@ -11,6 +11,9 @@ import fakeredis
 import pytest
 from fastapi.testclient import TestClient
 
+from auth import security
+from auth.db import CredentialRepo
+
 pytestmark = pytest.mark.integration
 
 PASSWORD = "correct horse 9"
@@ -19,8 +22,11 @@ IP = "1.2.3.4"
 
 
 def register(client, email="ada@example.com", password=PASSWORD, role="candidate"):
-    response = client.post("/register", json={"email": email, "password": password, "role": role})
-    assert response.status_code == 201, response.text
+    # Registration is closed: the account is created directly in the database, as auth.provision does.
+    credential = CredentialRepo(client.app.state.deps.pool).create(
+        email, security.hash_password(password), role
+    )
+    return {"id": str(credential.user_id), "email": credential.email, "role": credential.role}
 
 
 def login(client, email="ada@example.com", password=PASSWORD):

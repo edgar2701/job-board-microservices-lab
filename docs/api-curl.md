@@ -25,22 +25,14 @@ Then replace `$BASE` with `{{base}}` and `$TOKEN` with `{{token}}` in the pasted
 ## Warnings
 
 - `POST`, `PATCH` and `DELETE` requests **write data** (users, jobs, applications).
-- The seed accounts (`seed-recruiter@example.com`, `seed-candidate@example.com`) exist after seeding. Registering them again returns **409**.
+- There is no registration: the registration route is gone and answers 404. The two seed accounts (`seed-recruiter@example.com`, `seed-candidate@example.com`) exist after `just seed` (containers) or `just auth-provision` (hybrid); nothing else can create a user.
 - After 5 login attempts for the same email and client IP within 15 minutes, `/auth/login` returns **429** with `Retry-After`. Every attempt counts, including correct ones.
 - The `REPLACE_*` fields are placeholders: change them before sending.
 - The seed accounts use the documented lab default password `seed-lab-password-1`. It applies only to a local development setup; do not reuse it elsewhere.
 
-## 1. Auth: registration, login and token
+## 1. Auth: login and token
 
-Register a new account (once per email; `role` is `candidate` or `recruiter` and cannot be changed afterwards):
-
-```bash
-curl -X POST "$BASE/auth/register" \
-  -H 'Content-Type: application/json' \
-  -d '{"email": "REPLACE_EMAIL", "password": "REPLACE_PASSWORD", "role": "recruiter"}'
-```
-
-Response `201`: `{"id", "email", "role"}`.
+There is no sign-up. The `role` of each seed account is fixed when it is provisioned.
 
 Log in and store the token in `TOKEN` (the seed recruiter is shown; use `seed-candidate@example.com` for a candidate token):
 

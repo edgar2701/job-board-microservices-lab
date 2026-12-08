@@ -79,11 +79,6 @@ type FakeApi = { [K in keyof Api]: Mock<Api[K]> };
 
 function fakeApi(): FakeApi {
   return {
-    register: vi.fn<Api['register']>(async (_email, _password, role) => ({
-      id: 'u-new',
-      email: 'new@example.com',
-      role,
-    })),
     login: vi.fn<Api['login']>(async () => ({ access_token: fakeJwt('u-candidate', 'candidate'), expires_in: 3600 })),
     listJobs: vi.fn<Api['listJobs']>(async () => ({ items: [], next_cursor: null })),
     getJob: vi.fn<Api['getJob']>(async () => {

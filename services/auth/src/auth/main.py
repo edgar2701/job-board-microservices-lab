@@ -7,13 +7,13 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from psycopg_pool import ConnectionPool
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
 
 from auth import logs, security
@@ -36,19 +36,6 @@ class Deps:
     ping: Callable[[], bool]
     pool: ConnectionPool | None = None
     throttle: LoginThrottle | None = None
-
-
-class RegisterIn(BaseModel):
-    email: EmailStr
-    password: str = Field(min_length=8, max_length=128)
-    role: Literal["candidate", "recruiter"]
-
-    @field_validator("password")
-    @classmethod
-    def no_control_characters(cls, value: str) -> str:
-        if any(unicodedata.category(ch) == "Cc" for ch in value):
-            raise ValueError("must not contain control characters")
-        return value
 
 
 class LoginIn(BaseModel):
@@ -205,13 +192,6 @@ def create_app(settings: Settings, deps: Deps) -> FastAPI:
         if _ping_bounded(ping_executor, deps.ping):
             return JSONResponse({"status": "up"}, status_code=200)
         return JSONResponse({"status": "down"}, status_code=503)
-
-    @app.post("/register", status_code=201)
-    def register(body: RegisterIn) -> dict[str, str]:
-        credential = repo.create(
-            str(body.email), security.hash_password(body.password), body.role
-        )
-        return {"id": str(credential.user_id), "email": credential.email, "role": credential.role}
 
     @app.post("/login")
     def login(body: LoginIn, request: Request) -> Any:

@@ -6,7 +6,7 @@ This service is the first Kafka consumer (`jobs.events`) and the first Spring Bo
 - Setup: `just db-role applications && just jwt-dev-keys` (role `applications_svc`, shared key pair under `.state/jwt`).
 - Run: `just applications-run` (`127.0.0.1:8084`, JSON logs, traces to Jaeger as service `applications` through the OpenTelemetry agent, events to `applications.events`, consumer group `applications.jobs` on `jobs.events`).
 - Test: `just applications-test` (no containers); `just applications-test-integration` (Postgres through Testcontainers); `just applications-test-kafka` (Kafka integration tests against the dev broker; they fail when the broker is down).
-- Demo: start `just auth-run`, `just jobs-run` and `just applications-run`, then `just applications-demo`. It registers a recruiter and a candidate through Auth, the recruiter creates a job, the candidate applies (retried while the replica lags), a second apply is 409, the recruiter accepts, the candidate reads `accepted` and tries to decide (403). It prints each status and never prints a password.
+- Demo: start `just auth-run`, `just jobs-run` and `just applications-run`, then `just applications-demo`. It logs in with the seed recruiter and seed candidate (run `just seed` or `just auth-provision` first; it creates no users), the recruiter creates a job, the candidate applies (retried while the replica lags), a second apply is 409, the recruiter accepts, the candidate reads `accepted` and tries to decide (403). It prints each status and never prints a password.
 
 ## Endpoints (root paths; the gateway strips `/applications/`)
 - `POST /` `{job_id}` (candidate) → 201; recruiter 403; unknown job 404; closed job or duplicate 409.
