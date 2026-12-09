@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { notificationsReducer, initialNotificationsState } from '../src/state/notifications';
+import { notificationText } from '../src/lib/notificationText';
 import type { AppNotification, NotificationPage } from '../src/lib/types';
 
 // Ids are `<timestamp>_<uuid>`: the timestamp prefix sorts in time order, so string order is time order.
@@ -211,5 +212,14 @@ describe('notificationsReducer', () => {
     expect(state.order).toEqual([ID_0003, ID_0001]);
     expect(state.order[0]).toBe(ID_0003);
     expect(state.unread).toBe(2);
+  });
+});
+
+// W3: notificationText: a withdrawal reads as Application withdrawn by <who>
+describe('notificationText', () => {
+  it('W3: a withdrawal reads as Application withdrawn by <who>', () => {
+    expect(notificationText({ type: 'application.withdrawn', actor_name: 'Ana' } as AppNotification)).toBe('Application withdrawn by Ana');
+    expect(notificationText({ type: 'application.withdrawn', actor_name: null } as AppNotification)).toBe('Application withdrawn by Someone');
+    expect(notificationText({ type: 'application.withdrawn', actor_name: '' } as AppNotification)).toBe('Application withdrawn by Someone');
   });
 });

@@ -333,6 +333,29 @@ async def test_a_live_event_is_a_frame_with_id_event_and_the_actor_name_filled()
     assert hub.streams(RECIPIENT) == 0  # the stream released its slot when it ended
 
 
+async def test_a_state_frame_has_no_id_and_does_not_advance_the_stream():
+    # The inbox never stores a state frame: test_consumer checks that the signal is not stored.
+    hub = Hub(FakeRedis())
+    sub = hub.subscribe(RECIPIENT)
+    gen = stream(hub, sub, heartbeat=30.0)
+    # Two identical state frames: both must be delivered. State frames carry no id, so they are
+    # never added to the stream's seen ids: not tracked for replay, never advancing Last-Event-ID.
+    hub.dispatch(RECIPIENT, {"kind": "state", "slot": "connected"})
+    hub.dispatch(RECIPIENT, {"kind": "state", "slot": "connected"})
+    chunks = await collect(gen, 2)
+    assert len(chunks) == 2
+    for chunk in chunks:
+        assert chunk == 'event: state\ndata: {"kind":"state","slot":"connected"}\n\n'
+        assert "id:" not in chunk
+    # The collect above closed the stream (and released its slot). A notification on a fresh stream
+    # still frames with its own id: state frames consume no id.
+    sub = hub.subscribe(RECIPIENT)
+    gen = stream(hub, sub, heartbeat=30.0)
+    hub.dispatch(RECIPIENT, payload(EV["a"]))
+    (chunk,) = await collect(gen, 1)
+    assert chunk.startswith(f"id: {nid(EV['a'])}\nevent: notification\ndata: ")
+
+
 async def test_a_quiet_stream_sends_a_heartbeat_comment_on_the_interval():
     hub = Hub(FakeRedis())
     sub = hub.subscribe(RECIPIENT)

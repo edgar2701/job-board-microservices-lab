@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { it, expect, vi, afterEach, beforeEach, type Mock } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { SessionProvider } from '../src/state/session';
-import { JobDetail } from '../src/components/JobDetail';
+import { SessionProvider, type SessionProviderProps } from '../src/state/session';
+import { JobDetail, type JobDetailProps } from '../src/components/JobDetail';
 import { ApiError, type Api } from '../src/lib/api';
 import type { Application, Job, Role } from '../src/lib/types';
 
@@ -14,20 +14,6 @@ const NOW = Date.UTC(2026, 11, 2);
 const JOB_ID = '00000000-0000-4000-8000-000000000001';
 const OTHER_JOB_ID = '00000000-0000-4000-8000-000000000002';
 const APP_ID = '0b6f9c1e-1111-4222-8333-444455556666';
-
-// Manual clock: nothing fires until advance() is called.
-function fakeClock() {
-  const current = NOW;
-  return {
-    now: () => current,
-    setTimer(): unknown {
-      return 0;
-    },
-    clearTimer(): void {
-      // nothing is armed
-    },
-  };
-}
 
 function b64url(text: string): string {
   return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -93,49 +79,47 @@ function fakeApi(): FakeApi {
   };
 }
 
-// Hands the fake Api to the provider.
 function harness(api: FakeApi) {
   return {
     createApiFn: (): Api => api,
   };
 }
 
-// Any real request would fail the test: no network in this file.
 const noNetwork = (): Promise<Response> => Promise.reject(new Error('no network in tests'));
-
-// A promise the test settles by hand, to control when a request answers.
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
 
 function storeSession(role: Role): void {
   sessionStorage.setItem('jb.token', fakeJwt(role === 'candidate' ? 'u-candidate' : 'u-recruiter', role));
 }
 
-function renderDetail(api: FakeApi, id: string, role: Role = 'candidate') {
+function renderDetail(
+  api: FakeApi,
+  id: string,
+  role: Role = 'candidate',
+  applications: JobDetailProps['applications'] = undefined,
+) {
   storeSession(role);
   const h = harness(api);
-  const ui = (jobId: string) => (
-    <SessionProvider createApiFn={h.createApiFn} fetchFn={noNetwork} timers={fakeClock()}>
-      <JobDetail id={jobId} onBack={vi.fn()} />
+  const ui = (jobId: string, apps: JobDetailProps['applications'] = applications) => (
+    <SessionProvider createApiFn={h.createApiFn} fetchFn={noNetwork} timers={{ now: () => NOW, setTimer: () => 0, clearTimer: () => undefined } as SessionProviderProps['timers']}>
+      <JobDetail id={jobId} onBack={vi.fn()} applications={apps} />
     </SessionProvider>
   );
-  return { ...render(ui(id)), rerenderWith: (jobId: string) => ui(jobId) };
+  return {
+    ...render(ui(id)),
+    rerenderWith: (jobId: string) => ui(jobId),
+    rerenderApplications: (apps: JobDetailProps['applications']) => ui(id, apps),
+  };
 }
 
 const applyButton = (name: RegExp | string) => screen.getByRole('button', { name });
 
+function applicationsProp(items: Application[], loaded = true, failed = false): JobDetailProps['applications'] {
+  return { items, loaded, failed, onApplied: vi.fn() };
+}
+
 it('candidate: the Apply button is disabled while the applications check is pending', async () => {
   const api = fakeApi();
-  const check = deferred<Application[]>();
-  api.listMyApplications.mockReturnValue(check.promise);
-  renderDetail(api, JOB_ID);
+  renderDetail(api, JOB_ID, 'candidate', { items: [], loaded: false, failed: false, onApplied: vi.fn() });
 
   await screen.findByRole('heading', { name: 'Backend Engineer' });
   const button = applyButton(/checking/i) as HTMLButtonElement;
@@ -144,18 +128,6 @@ it('candidate: the Apply button is disabled while the applications check is pend
   const user = userEvent.setup();
   await user.click(button);
   expect(api.apply).not.toHaveBeenCalled();
-
-  check.resolve([]);
-  await screen.findByRole('button', { name: 'Apply' });
-});
-
-it('candidate: the check loads the applications with limit 100, the largest page the API allows', async () => {
-  const api = fakeApi();
-  renderDetail(api, JOB_ID);
-
-  await screen.findByRole('button', { name: 'Apply' });
-  expect(api.listMyApplications).toHaveBeenCalledTimes(1);
-  expect(api.listMyApplications).toHaveBeenCalledWith(100);
 });
 
 it.each([
@@ -165,8 +137,7 @@ it.each([
   ['withdrawn', 'Application withdrawn'],
 ] as const)('candidate with a %s application sees a disabled "%s" button and cannot apply', async (status, label) => {
   const api = fakeApi();
-  api.listMyApplications.mockResolvedValue([application(JOB_ID, status)]);
-  renderDetail(api, JOB_ID);
+  renderDetail(api, JOB_ID, 'candidate', applicationsProp([application(JOB_ID, status)]));
 
   const button = (await screen.findByRole('button', { name: label })) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
@@ -178,8 +149,7 @@ it.each([
 
 it('candidate: an application for another job does not disable Apply', async () => {
   const api = fakeApi();
-  api.listMyApplications.mockResolvedValue([application(OTHER_JOB_ID, 'submitted')]);
-  renderDetail(api, JOB_ID);
+  renderDetail(api, JOB_ID, 'candidate', applicationsProp([application(OTHER_JOB_ID, 'submitted')]));
 
   const button = (await screen.findByRole('button', { name: 'Apply' })) as HTMLButtonElement;
   expect(button.disabled).toBe(false);
@@ -187,7 +157,7 @@ it('candidate: an application for another job does not disable Apply', async () 
 
 it('candidate with no application can apply, and the button then shows Application sent', async () => {
   const api = fakeApi();
-  renderDetail(api, JOB_ID);
+  renderDetail(api, JOB_ID, 'candidate', applicationsProp([]));
 
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Apply' }));
@@ -199,8 +169,7 @@ it('candidate with no application can apply, and the button then shows Applicati
 
 it('candidate: when the applications check fails, Apply stays usable', async () => {
   const api = fakeApi();
-  api.listMyApplications.mockRejectedValue(new ApiError(500, 'Internal Server Error', '', null));
-  renderDetail(api, JOB_ID);
+  renderDetail(api, JOB_ID, 'candidate', applicationsProp([], true, true));
 
   const button = (await screen.findByRole('button', { name: 'Apply' })) as HTMLButtonElement;
   expect(button.disabled).toBe(false);
@@ -213,7 +182,7 @@ it('candidate: when the applications check fails, Apply stays usable', async () 
 it('candidate: an apply answer 409 "already applied" switches to the disabled Already applied state', async () => {
   const api = fakeApi();
   api.apply.mockRejectedValue(new ApiError(409, 'Conflict', 'already applied to this job', null));
-  renderDetail(api, JOB_ID);
+  renderDetail(api, JOB_ID, 'candidate', applicationsProp([]));
 
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Apply' }));
@@ -226,7 +195,7 @@ it('candidate: an apply answer 409 "already applied" switches to the disabled Al
 it('candidate: an apply answer 409 "job closed" keeps the server detail as the error', async () => {
   const api = fakeApi();
   api.apply.mockRejectedValue(new ApiError(409, 'Conflict', 'job closed', null));
-  renderDetail(api, JOB_ID);
+  renderDetail(api, JOB_ID, 'candidate', applicationsProp([]));
 
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Apply' }));
@@ -238,26 +207,58 @@ it('candidate: an apply answer 409 "job closed" keeps the server detail as the e
 
 it('recruiter: no applications request is made and no Apply button is shown', async () => {
   const api = fakeApi();
-  renderDetail(api, JOB_ID, 'recruiter');
+  renderDetail(api, JOB_ID, 'recruiter', undefined);
 
   await screen.findByRole('heading', { name: 'Backend Engineer' });
   expect(api.listMyApplications).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: /apply/i })).toBeNull();
 });
 
-it('a late applications answer for the previous job does not change the button of the next job', async () => {
+it('a late apply answer for the previous job does not change the next job\'s button', async () => {
   const api = fakeApi();
-  const firstCheck = deferred<Application[]>();
-  api.listMyApplications.mockReturnValueOnce(firstCheck.promise).mockResolvedValueOnce([]);
-  const view = renderDetail(api, JOB_ID);
+  // The Apply for JOB_ID is answered only after the user has moved on to OTHER_JOB_ID.
+  let answerApply!: () => void;
+  api.apply.mockImplementation(() => new Promise<Application>((resolve) => {
+    answerApply = () => resolve(application(JOB_ID, 'submitted'));
+  }));
+  const view = renderDetail(api, JOB_ID, 'candidate', applicationsProp([]));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Apply' }));
 
-  await screen.findByRole('heading', { name: 'Backend Engineer' });
   view.rerender(view.rerenderWith(OTHER_JOB_ID));
   await screen.findByRole('button', { name: 'Apply' });
-
-  firstCheck.resolve([application(JOB_ID, 'submitted')]);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await act(async () => {
+    answerApply();
+  });
 
   const button = (await screen.findByRole('button', { name: 'Apply' })) as HTMLButtonElement;
   expect(button.disabled).toBe(false);
+  expect(screen.queryByRole('button', { name: 'Application sent' })).toBeNull();
+});
+
+it('candidate: after an own Apply, a withdrawal made elsewhere shows Application withdrawn, not a stale Application sent', async () => {
+  const api = fakeApi();
+  const view = renderDetail(api, JOB_ID, 'candidate', applicationsProp([]));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Apply' }));
+  await screen.findByRole('button', { name: 'Application sent' });
+
+  view.rerender(view.rerenderApplications(applicationsProp([application(JOB_ID, 'withdrawn')])));
+
+  await screen.findByRole('button', { name: 'Application withdrawn' });
+  expect(screen.queryByRole('button', { name: 'Application sent' })).toBeNull();
+});
+
+it('candidate: a 409 "already applied" shows the status the list has now (accepted), not a generic label', async () => {
+  const api = fakeApi();
+  api.apply.mockRejectedValue(new ApiError(409, 'Conflict', 'already applied to this job', null));
+  const view = renderDetail(api, JOB_ID, 'candidate', applicationsProp([]));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Apply' }));
+  await screen.findByRole('button', { name: 'Already applied' });
+
+  view.rerender(view.rerenderApplications(applicationsProp([application(JOB_ID, 'accepted')])));
+
+  await screen.findByRole('button', { name: 'Already applied: accepted' });
+  expect(screen.queryByRole('button', { name: 'Already applied' })).toBeNull();
 });

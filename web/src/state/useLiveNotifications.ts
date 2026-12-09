@@ -15,6 +15,7 @@ export interface LiveNotificationsDeps {
   token: string | null;
   api: Api;
   onUnauthorized: () => void;
+  onApplicationChanged?: (applicationId: string | null) => void;
   fetchFn?: typeof fetch;
   // The session's clock and timers; the real ones when absent.
   timers?: Timers;
@@ -52,6 +53,8 @@ export function useLiveNotifications(deps: LiveNotificationsDeps): {
   const tokenRef = useRef<string | null>(token);
   // True once the stream reported an interruption in this session; the next "live" reloads the first page.
   const interrupted = useRef(false);
+  // True once the stream has been live in this session; the first time it is live, the applications are reloaded.
+  const liveOnce = useRef(false);
   // The ids the interruption reload brought in; a replayed frame for one of them adds no toast.
   const reloadedIds = useRef<Set<string>>(new Set());
 
@@ -69,6 +72,7 @@ export function useLiveNotifications(deps: LiveNotificationsDeps): {
     epoch.current += 1;
     loading.current = false;
     interrupted.current = false;
+    liveOnce.current = false;
     reloadedIds.current = new Set();
     let cancelled = false;
 
@@ -116,13 +120,25 @@ export function useLiveNotifications(deps: LiveNotificationsDeps): {
         setStatus(s);
         if (s === 'reconnecting' || s === 'offline' || s === 'too-many-streams') {
           interrupted.current = true;
-        } else if (s === 'live' && interrupted.current) {
-          // Back after an interruption: the notifications of the gap are fetched once, without toasts.
+        } else if (s === 'live') {
+          // The first time live in a session, and back after an interruption, the applications are reloaded (T3):
+          // a change between the applications request and the stream opening is never sent as a frame.
+          const firstLive = !liveOnce.current;
+          liveOnce.current = true;
+          const back = interrupted.current;
           interrupted.current = false;
-          loadFirstPage(true);
+          if (back) {
+            // The notifications of the gap are fetched once, without toasts.
+            loadFirstPage(true);
+          }
+          if (firstLive || back) latest.current.onApplicationChanged?.(null);
         }
       },
       onUnauthorized: () => latest.current.onUnauthorized(),
+      onStateChange: (signal) => {
+        if (cancelled) return;
+        latest.current.onApplicationChanged?.(signal.application_id);
+      },
     });
     stream.start();
 

@@ -262,7 +262,12 @@ def test_an_application_submitted_reaches_the_inbox_is_delivered_once_and_marked
     wait_until(lambda: wait_item(stack, recruiter, event).get("emailed_at"), "emailed_at")
     assert item["type"] == "application.submitted"
     assert stack.sent[0]["notification_id"] == make_notification_id(OCCURRED, event)
-    assert len(stack.publisher.published) == 1 and stack.publisher.published[0][0] == recruiter
+    # The notification goes to the recruiter first; then one state signal to each participant, in no fixed order.
+    wait_until(lambda: len(stack.publisher.published) == 3, "three publishes")
+    (first_user, first), *signals = stack.publisher.published
+    assert first_user == recruiter and first["type"] == "application.submitted"
+    assert sorted(user for user, _ in signals) == sorted([recruiter, candidate])
+    assert all(body["kind"] == "state" and body["application_id"] == app for _, body in signals)
 
 
 def test_a_duplicate_record_changes_nothing_in_the_inbox(stack):

@@ -6,14 +6,16 @@ import { useSession } from '../state/session';
 export interface JobDetailProps {
   id: string;
   onBack(): void;
+  applications?: {
+    items: Application[];
+    loaded: boolean;
+    failed: boolean;
+    // Reloads the candidate's list now: after a successful Apply, and after a failed one (T5).
+    onApplied(): void;
+  };
 }
 
 type ApplyState = 'idle' | 'busy' | 'done' | 'applied';
-// 'checking' while the candidate's applications load; 'failed' keeps Apply usable.
-type CheckState = 'checking' | 'done' | 'failed';
-
-// The API returns at most the newest 100 applications and has no cursor; an older one is caught by the 409 on apply.
-const APPLICATIONS_LIMIT = 100;
 
 // Label of the disabled button for a job the candidate already has an application for.
 const EXISTING_LABEL: Record<Application['status'], string> = {
@@ -38,64 +40,53 @@ function isAlreadyApplied(error: unknown): boolean {
 }
 
 export function JobDetail(props: JobDetailProps) {
-  const { id, onBack } = props;
+  const { id, onBack, applications } = props;
   const { api, claims } = useSession();
   const isCandidate = claims?.role === 'candidate';
   const [job, setJob] = useState<Job | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [applyState, setApplyState] = useState<ApplyState>('idle');
   const [applyError, setApplyError] = useState<string | null>(null);
-  const [checkState, setCheckState] = useState<CheckState>('checking');
-  // The status of the candidate's application to this job, when there is one.
-  const [existing, setExisting] = useState<Application['status'] | null>(null);
   // Every job id bumps the generation: late answers for another job or after unmount are ignored.
-  const generation = useRef(0);
+  const jobGeneration = useRef(0);
+  // Separate generation for apply actions: an apply response only applies if it is the latest.
+  const applyGeneration = useRef(0);
   const applying = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
-    const mine = ++generation.current;
+    const mine = ++jobGeneration.current;
+    // An Apply answer for the previous job must not change this one: the apply generation moves with the job too.
+    applyGeneration.current += 1;
     applying.current = false;
     setJob(null);
     setLoadError(null);
     setApplyState('idle');
     setApplyError(null);
-    setCheckState('checking');
-    setExisting(null);
     // Promise.resolve keeps a synchronous throw of the client (an invalid id) inside the rejection path.
     Promise.resolve()
       .then(() => api.getJob(id))
       .then(
         (loaded) => {
-          if (mine !== generation.current) return;
+          if (mine !== jobGeneration.current) return;
           setJob(loaded);
         },
         (caught: unknown) => {
-          if (mine !== generation.current) return;
+          if (mine !== jobGeneration.current) return;
           setLoadError(errorText(caught));
         },
       );
-    // Only a candidate has applications: a recruiter makes no such request.
-    if (isCandidate) {
-      Promise.resolve()
-        .then(() => api.listMyApplications(APPLICATIONS_LIMIT))
-        .then(
-          (list) => {
-            if (mine !== generation.current) return;
-            setExisting(list.find((application) => application.job_id === id)?.status ?? null);
-            setCheckState('done');
-          },
-          () => {
-            if (mine !== generation.current) return;
-            setCheckState('failed');
-          },
-        );
-    }
     return () => {
-      generation.current += 1;
+      jobGeneration.current += 1;
       applying.current = false;
     };
-  }, [api, id, isCandidate]);
+  }, [api, id]);
+
+  // The status of this job's application, from the list the parent holds. Derived, not stored: the label follows the
+  // list in the same render, so it never shows a status one render behind.
+  const existing: Application['status'] | null = applications?.loaded
+    ? (applications.items.find((application) => application.job_id === id)?.status ?? null)
+    : null;
 
   // Focus moves to the title when the job is shown.
   useEffect(() => {
@@ -103,22 +94,25 @@ export function JobDetail(props: JobDetailProps) {
   }, [job]);
 
   function onApply(): void {
-    if (applying.current || applyState !== 'idle' || checkState === 'checking' || existing !== null) return;
+    if (applying.current || applyState !== 'idle' || existing !== null) return;
     applying.current = true;
-    const mine = generation.current;
+    const mine = ++applyGeneration.current;
     setApplyState('busy');
     setApplyError(null);
     Promise.resolve()
       .then(() => api.apply(id))
       .then(
         () => {
-          if (mine !== generation.current) return;
+          if (mine !== applyGeneration.current) return;
           applying.current = false;
           setApplyState('done');
+          applications?.onApplied();
         },
         (caught: unknown) => {
-          if (mine !== generation.current) return;
+          if (mine !== applyGeneration.current) return;
           applying.current = false;
+          // T5: a failed Apply reloads the list too, so the label shows the server's real status (for a 409, the other one).
+          applications?.onApplied();
           if (isAlreadyApplied(caught)) {
             setApplyState('applied');
             return;
@@ -131,10 +125,18 @@ export function JobDetail(props: JobDetailProps) {
 
   // The label and state of the Apply button, in the order that decides what the candidate sees.
   function applyButton(): { label: string; disabled: boolean } {
-    if (applyState === 'done') return { label: 'Application sent', disabled: true };
-    if (applyState === 'applied') return { label: 'Already applied', disabled: true };
+    // After our own Apply, or a 409 for an application we did not see: the label follows the status the list has now,
+    // so a change made elsewhere (withdrawn, accepted…) shows instead of a stale "Application sent".
+    if (applyState === 'done') {
+      if (existing === null || existing === 'submitted') return { label: 'Application sent', disabled: true };
+      return { label: EXISTING_LABEL[existing], disabled: true };
+    }
+    if (applyState === 'applied') {
+      if (existing === null) return { label: 'Already applied', disabled: true };
+      return { label: EXISTING_LABEL[existing], disabled: true };
+    }
     if (applyState === 'busy') return { label: 'Apply', disabled: true };
-    if (checkState === 'checking') return { label: 'Checking…', disabled: true };
+    if (!applications || !applications.loaded) return { label: 'Checking…', disabled: true };
     if (existing !== null) return { label: EXISTING_LABEL[existing], disabled: true };
     return { label: 'Apply', disabled: false };
   }

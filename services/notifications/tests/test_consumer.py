@@ -1,5 +1,6 @@
 """ApplicationsConsumer: process() with fakes, and the run() policy (DLQ, retries, backoff, commit)."""
 
+import logging
 import threading
 from collections.abc import Callable
 
@@ -44,6 +45,29 @@ def submitted_bytes(event=EVENT, app=APP) -> bytes:
                 "candidate_id": CAND,
                 "recruiter_id": REC,
                 "status": "submitted",
+                "created_at": "2026-11-25T14:03:09.100Z",
+                "updated_at": "2026-11-25T14:03:09.100Z",
+            },
+        }
+    ).encode()
+
+
+def withdrawn_bytes(event=EVENT, app=APP) -> bytes:
+    import json
+
+    return json.dumps(
+        {
+            "id": event,
+            "type": "application.withdrawn",
+            "version": 1,
+            "occurred_at": "2026-11-25T14:03:09.123Z",
+            "trace_id": "0af7651916cd43dd8448eb211c80319c",
+            "data": {
+                "id": app,
+                "job_id": JOB,
+                "candidate_id": CAND,
+                "recruiter_id": REC,
+                "status": "withdrawn",
                 "created_at": "2026-11-25T14:03:09.100Z",
                 "updated_at": "2026-11-25T14:03:09.100Z",
             },
@@ -131,7 +155,7 @@ def test_a_new_event_is_stored_enqueued_and_published_once(settings, inbox, ddb,
     assert outcome is Outcome.INSERTED
     assert len(ddb.items) == 1
     assert len(sqs.sent) == 1
-    assert len(publisher.published) == 1
+    assert len(publisher.published) == 3
     user, payload = publisher.published[0]
     assert user == REC
     assert payload["actor_name"] is None and payload["read_at"] is None and payload["emailed_at"] is None
@@ -156,7 +180,7 @@ def test_the_same_event_twice_stores_one_item_and_still_enqueues_and_publishes(s
     assert consumer.process(FakeMessage(submitted_bytes())) is Outcome.DUPLICATE
     assert len(ddb.items) == 1
     assert len(sqs.sent) == 2
-    assert len(publisher.published) == 2
+    assert len(publisher.published) == 6
 
 
 def test_a_crash_after_the_put_is_repaired_by_the_redelivery(settings, inbox, ddb, sqs, publisher):
@@ -191,11 +215,71 @@ def test_a_skipped_type_has_no_effect(settings, inbox, ddb, sqs, publisher):
     import json
 
     body = json.loads(submitted_bytes())
-    body["type"] = "application.withdrawn"
-    body["data"]["status"] = "withdrawn"
+    body["type"] = "application.unknown"
     consumer = make_consumer(settings, inbox, sqs, publisher)
     assert consumer.process(FakeMessage(json.dumps(body).encode())) is Outcome.SKIPPED
     assert ddb.items == {} and sqs.sent == [] and publisher.published == []
+
+
+def test_a_status_change_signals_both_participants_without_storing_the_signal(settings, inbox, ddb, sqs, publisher):
+    consumer = make_consumer(settings, inbox, sqs, publisher)
+    outcome = consumer.process(FakeMessage(submitted_bytes()))
+    assert outcome is Outcome.INSERTED
+    assert len(ddb.items) == 1
+    assert len(sqs.sent) == 1
+    assert len(publisher.published) == 3
+    # [0] is the notification email to the recruiter; [1] and [2] are the state signals.
+    assert publisher.published[1][0] == CAND
+    assert publisher.published[2][0] == REC
+    assert publisher.published[1][1]["kind"] == "state"
+    assert publisher.published[2][1]["kind"] == "state"
+
+
+def test_a_withdrawal_stores_the_recruiter_notification_and_signals_both(settings, inbox, ddb, sqs, publisher):
+    consumer = make_consumer(settings, inbox, sqs, publisher)
+    outcome = consumer.process(FakeMessage(withdrawn_bytes()))
+    assert outcome is Outcome.INSERTED
+    assert len(ddb.items) == 1
+    assert len(publisher.published) == 3
+    # [0] notification to the recruiter, [1] state signal to the candidate, [2] state signal to the recruiter.
+    assert publisher.published[1][0] == CAND
+    assert publisher.published[2][0] == REC
+    assert {p[0] for p in publisher.published} == {CAND, REC}
+
+
+def test_a_duplicate_event_signals_again_but_stores_nothing_new(settings, inbox, ddb, sqs, publisher):
+    consumer = make_consumer(settings, inbox, sqs, publisher)
+    assert consumer.process(FakeMessage(submitted_bytes())) is Outcome.INSERTED
+    assert consumer.process(FakeMessage(submitted_bytes())) is Outcome.DUPLICATE
+    assert len(ddb.items) == 1
+    assert len(publisher.published) == 6
+
+
+class StateSignalFailingPublisher:
+    """Fails only the state signal to the candidate; every other send works. Records every attempt."""
+
+    def __init__(self):
+        self.attempts: list[tuple[str, str | None]] = []
+        self.published: list[tuple[str, dict]] = []
+
+    def publish(self, user_id, payload):
+        self.attempts.append((user_id, payload.get("kind")))
+        if payload.get("kind") == "state" and user_id == CAND:
+            raise RuntimeError("valkey down")
+        self.published.append((user_id, payload))
+
+
+def test_a_failed_state_publish_is_logged_and_not_retried(settings, inbox, ddb, sqs, caplog):
+    publisher = StateSignalFailingPublisher()
+    consumer = make_consumer(settings, inbox, sqs, publisher)
+    with caplog.at_level(logging.WARNING, logger="notifications.consumer"):
+        assert consumer.process(FakeMessage(submitted_bytes())) is Outcome.INSERTED
+    # The message is processed once: no second SQS job, and the candidate's signal is not sent again.
+    assert len(sqs.sent) == 1
+    assert publisher.attempts.count((CAND, "state")) == 1
+    # The other participant's signal is still sent: one failed send does not skip the next one (T4).
+    assert (REC, "state") in publisher.attempts
+    assert any("state signal publish failed" in record.getMessage() for record in caplog.records)
 
 
 # run(): the failure policy

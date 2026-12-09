@@ -54,7 +54,7 @@ export interface Application {
   updated_at: string;
 }
 
-export type NotificationType = 'application.submitted' | 'application.accepted' | 'application.rejected';
+export type NotificationType = 'application.submitted' | 'application.accepted' | 'application.rejected' | 'application.withdrawn';
 
 export interface AppNotification {
   id: string;

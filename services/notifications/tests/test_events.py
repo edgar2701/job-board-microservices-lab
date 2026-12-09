@@ -147,11 +147,15 @@ def test_unknown_type_with_an_object_is_parsed_and_skipped():
     assert to_notification(parsed) is None
 
 
-def test_withdrawn_is_valid_and_skipped():
+def test_withdrawn_goes_to_the_recruiter_with_the_candidate_as_actor():
     body = envelope(type="application.withdrawn")
     body["data"]["status"] = "withdrawn"
     value, key = raw(body)
-    assert to_notification(parse_envelope(value, key)) is None
+    note = to_notification(parse_envelope(value, key))
+    assert (note.recipient_id, note.actor_id, note.type) == (REC, CAND, "application.withdrawn")
+    assert note.id == make_notification_id("2026-11-25T14:03:09.123Z", EVENT)
+    assert note.id == "20261125T140309123Z_" + EVENT
+    assert note.created_at == "2026-11-25T14:03:09.123Z"
 
 
 def test_submitted_goes_to_the_recruiter_with_the_candidate_as_actor():

@@ -14,7 +14,16 @@ from typing import Any
 
 from confluent_kafka import Consumer, KafkaException, Producer
 
-from notifications.events import Failure, Notification, classify, error_name, parse_envelope, to_notification
+from notifications.events import (
+    Envelope,
+    Failure,
+    Notification,
+    build_state_signal,
+    classify,
+    error_name,
+    parse_envelope,
+    to_notification,
+)
 
 logger = logging.getLogger("notifications.consumer")
 RETRY_DELAYS = (0.2, 1.0, 5.0)
@@ -99,6 +108,7 @@ class ApplicationsConsumer:
         # Dual write: after the put, whether it inserted or found the item, the delivery job and the live signal go out.
         self._sqs.send_message(QueueUrl=self._queue_url, MessageBody=json.dumps(_job(notification), separators=(",", ":")))
         self._publish(notification)
+        self._publish_state_signals(envelope)
         return Outcome.INSERTED if inserted else Outcome.DUPLICATE
 
     def _publish(self, notification: Notification) -> None:
@@ -106,6 +116,15 @@ class ApplicationsConsumer:
             self._publisher.publish(notification.recipient_id, notification.payload())
         except Exception as exc:
             logger.warning("live publish failed, clients catch up on reconnect: %s", type(exc).__name__)
+
+    def _publish_state_signals(self, envelope: Envelope) -> None:
+        signal = build_state_signal(envelope)
+        # Each participant gets its own try: one failed send does not skip the other (T4: logged, never retried).
+        for participant in (envelope.candidate_id, envelope.recruiter_id):
+            try:
+                self._publisher.publish(participant, signal)
+            except Exception as exc:
+                logger.warning("state signal publish failed: %s", type(exc).__name__)
 
     # The failure policy.
 
