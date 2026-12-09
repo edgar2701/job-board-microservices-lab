@@ -293,6 +293,8 @@ function useApplications(
   const generation = useRef(0);
   const inFlight = useRef(false);
   const pendingReload = useRef(false);
+  // True while the one retry of a failed external reload runs (separate from pendingReload, a queued reload).
+  const retrying = useRef(false);
   // Mirrors `loaded` for callbacks that are memoized once (reload): they must read the current value, not a stale one.
   const loadedRef = useRef(false);
 
@@ -335,25 +337,36 @@ function useApplications(
     setLoaded(true);
       setLoadError(errorText(error));
     } else {
-      if (!pendingReload.current) {
-        pendingReload.current = true;
+      // One retry of the failed external reload (D4). It holds inFlight while it runs, so a signal during it queues a
+      // reload instead of starting a second request; a queued reload runs when the retry settles.
+      if (!retrying.current) {
+        retrying.current = true;
+        inFlight.current = true;
         api.listMyApplications(100).then(
           (page) => {
+            retrying.current = false;
             if (gen !== generation.current) return;
             inFlight.current = false;
             setItems(page);
             loadedRef.current = true;
-    setLoaded(true);
+            setLoaded(true);
             setFailed(false);
             setLoadError(null);
             setStale(false);
-            pendingReload.current = false;
+            if (pendingReload.current) {
+              pendingReload.current = false;
+              reload();
+            }
           },
           () => {
+            retrying.current = false;
             if (gen !== generation.current) return;
             inFlight.current = false;
             setStale(true);
-            pendingReload.current = false;
+            if (pendingReload.current) {
+              pendingReload.current = false;
+              reload();
+            }
           },
         );
       } else {
@@ -382,11 +395,12 @@ function useApplications(
     inFlight.current = true;
     api.listMyApplications(100).then(
       (page) => finish(gen, page),
-      (error) => {
+      () => {
         if (gen !== generation.current) return;
         inFlight.current = false;
-        // Keep an action error already shown (a failed Withdraw): this reload failure must not replace it.
-        setActionError((previous) => previous ?? errorText(error));
+        // The list could not be refreshed after an own action: the discreet notice shows (D4), and the next successful
+        // reload clears it. The error of the action itself (a failed Withdraw) stays in actionError, untouched here.
+        setStale(true);
         // A reload queued while this one was in flight still runs (as in failFirst).
         if (pendingReload.current) {
           pendingReload.current = false;

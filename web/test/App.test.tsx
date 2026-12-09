@@ -762,3 +762,45 @@ it('A19: a Withdraw error is kept when the list reload after it fails', async ()
   await act(async () => {});
   expect(screen.getByRole('alert').textContent).toBe('application cannot be withdrawn');
 });
+
+// A20: a signal during the retry of a failed reload queues one more reload; it does not start a second request now
+it('A20: a signal during the retry of a failed reload queues one reload after it', async () => {
+  const api = fakeApi();
+  const h = harness(api);
+  serverRows = [appRow('submitted', 'app-1', 'job-1')];
+  renderApp(h, fakeClock());
+  await loginAs(userEvent.setup(), api, 'candidate', 'ana@example.com');
+  await screen.findByText('Status: submitted');
+
+  let answerRetry!: (rows: Application[]) => void;
+  api.listMyApplications.mockRejectedValueOnce(new Error('fail'));
+  api.listMyApplications.mockImplementationOnce(() => new Promise<Application[]>((resolve) => { answerRetry = resolve; }));
+  const before = api.listMyApplications.mock.calls.length;
+  live.signal('app-1');
+  await waitFor(() => expect(api.listMyApplications.mock.calls.length).toBe(before + 2));
+
+  live.signal('app-1');
+  expect(api.listMyApplications.mock.calls.length).toBe(before + 2);
+
+  await act(async () => answerRetry(serverRows));
+  await waitFor(() => expect(api.listMyApplications.mock.calls.length).toBe(before + 3));
+});
+
+// A21: when the list cannot be refreshed after an own action, the discreet notice shows, not an error; a later reload clears it
+it('A21: a failed list reload after a Withdraw shows the discreet notice, and a later reload clears it', async () => {
+  const user = userEvent.setup();
+  const api = fakeApi();
+  const h = harness(api);
+  serverRows = [appRow('submitted', 'app-1', 'job-1')];
+  renderApp(h, fakeClock());
+  await loginAs(user, api, 'candidate', 'ana@example.com');
+  await screen.findByText('Status: submitted');
+  api.listMyApplications.mockRejectedValueOnce(new Error('fail'));
+
+  await user.click(screen.getByRole('button', { name: 'Withdraw' }));
+
+  await screen.findByText('No sincronizada');
+  expect(screen.queryByRole('alert')).toBeNull();
+  live.signal('app-1');
+  await waitFor(() => expect(screen.queryByText('No sincronizada')).toBeNull());
+});
