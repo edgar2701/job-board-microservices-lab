@@ -743,3 +743,22 @@ it('A18: an accepted notification reloads My applications (D2 counter)', async (
   await waitFor(() => expect(api.listMyApplications.mock.calls.length).toBe(callsBefore + 1));
   await waitFor(() => expect(screen.getByText('Status: accepted')).toBeTruthy());
 });
+
+// A19: a Withdraw error is kept when the list reload that follows it also fails
+it('A19: a Withdraw error is kept when the list reload after it fails', async () => {
+  const user = userEvent.setup();
+  const api = fakeApi();
+  const h = harness(api);
+  serverRows = [appRow('submitted', 'app-1', 'job-1')];
+  renderApp(h, fakeClock());
+  await loginAs(user, api, 'candidate', 'ana@example.com');
+  await screen.findByText('Status: submitted');
+  api.withdraw.mockRejectedValueOnce(new ApiError(409, 'Conflict', 'application cannot be withdrawn', null));
+  api.listMyApplications.mockRejectedValueOnce(new Error('fail'));
+
+  await user.click(screen.getByRole('button', { name: 'Withdraw' }));
+
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('application cannot be withdrawn'));
+  await act(async () => {});
+  expect(screen.getByRole('alert').textContent).toBe('application cannot be withdrawn');
+});

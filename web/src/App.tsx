@@ -385,10 +385,16 @@ function useApplications(
       (error) => {
         if (gen !== generation.current) return;
         inFlight.current = false;
-        setActionError(errorText(error));
+        // Keep an action error already shown (a failed Withdraw): this reload failure must not replace it.
+        setActionError((previous) => previous ?? errorText(error));
+        // A reload queued while this one was in flight still runs (as in failFirst).
+        if (pendingReload.current) {
+          pendingReload.current = false;
+          reload();
+        }
       },
     );
-  }, [api]);
+  }, [api, reload]);
 
   const withdraw = useCallback((id: string): void => {
     if (withdrawingId !== null) return;

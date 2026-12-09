@@ -293,3 +293,18 @@ it('W6: a refresh during a decision does not revert the status the decision set'
   expect(accept().disabled).toBe(true);
   expect(reject().disabled).toBe(true);
 });
+
+// A recovery: the initial load fails, a later reload succeeds; the review completes (error cleared, job and applicant shown)
+it('the review recovers from a failed initial load when a later reload succeeds', async () => {
+  const api = fakeApi();
+  api.getApplication.mockRejectedValueOnce(new ApiError(500, 'Internal Server Error', '', null));
+  const { rerender } = render(tree(api, APP_ID, 1));
+
+  await screen.findByRole('alert');
+  rerender(tree(api, APP_ID, 2));
+
+  await screen.findByText('Status: submitted');
+  expect(screen.queryByRole('alert')).toBeNull();
+  await screen.findByText('Job: Backend Engineer');
+  await screen.findByText('Ada Lovelace');
+});

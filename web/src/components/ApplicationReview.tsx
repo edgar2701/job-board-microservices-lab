@@ -74,6 +74,8 @@ export function ApplicationReview(props: ApplicationReviewProps) {
   const reloadGeneration = useRef(0);
   // True once a reload of this application has answered: the older initial load must not overwrite it then.
   const reloadAnswered = useRef(false);
+  // True once the applicant and job lookups have been started for this application (by the initial load or a recovery).
+  const detailsRequested = useRef(false);
   const inFlight = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -120,6 +122,7 @@ export function ApplicationReview(props: ApplicationReviewProps) {
     setDecisionError(null);
     // A reload that answers before this load does (refreshKey) must not be overwritten by this older answer.
     reloadAnswered.current = false;
+    detailsRequested.current = false;
     Promise.resolve()
       .then(() => api.getApplication(applicationId))
       .then(
@@ -127,7 +130,10 @@ export function ApplicationReview(props: ApplicationReviewProps) {
           if (mine !== generation.current) return;
           // Set unless a reload already answered (that answer is newer); a failed reload leaves this one in place.
           if (!reloadAnswered.current) setApplication(answer);
-          loadDetails(mine, answer);
+          if (!detailsRequested.current) {
+            detailsRequested.current = true;
+            loadDetails(mine, answer);
+          }
         },
         (caught: unknown) => {
           if (mine !== generation.current) return;
@@ -159,6 +165,12 @@ export function ApplicationReview(props: ApplicationReviewProps) {
           if (mine !== reloadGeneration.current) return;
           reloadAnswered.current = true;
           setApplication(answer);
+          // A reload that succeeds after the initial load failed completes the view: its error clears and the lookups start.
+          if (!detailsRequested.current) {
+            detailsRequested.current = true;
+            setError(null);
+            loadDetails(generation.current, answer);
+          }
         },
         () => {
           // A failed reload is silent: keep the current state and wait for the next reload or own action.
