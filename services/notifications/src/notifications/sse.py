@@ -150,6 +150,9 @@ class Hub:
 
 
 def _frame(view: dict[str, Any]) -> str:
+    if view.get("kind") == "state":
+        # State signals carry no id: an id-less `event: state` frame, never tracked for replay.
+        return f"event: state\ndata: {json.dumps(view, separators=(',', ':'))}\n\n"
     return f"id: {view['id']}\nevent: notification\ndata: {json.dumps(view, separators=(',', ':'))}\n\n"
 
 
@@ -225,6 +228,14 @@ async def event_stream(
                 return
             if not sub.queue.empty():
                 payload = sub.queue.get_nowait()
+                if payload.get("kind") == "state":
+                    # State signals carry no id: they emit an id-less frame and never advance
+                    # Last-Event-ID, so they are not tracked for replay or deduplication.
+                    if done():
+                        return
+                    yield _frame(dict(payload))
+                    last_beat = loop.time()
+                    continue
                 if payload["id"] in seen:
                     continue
                 seen.add(payload["id"])

@@ -259,8 +259,12 @@ function setup(token: string = tokenExpiringAt(START_SEC + 3600), options: Setup
       }
       return undefined;
     },
+    onStateChange: (signal): void => {
+      stateSignals.push(signal);
+    },
   });
-  return { clock, attempts, received, statuses, unauthorized, stream };
+  const stateSignals: Array<{ kind: string; application_id: string; job_id: string; status: string }> = [];
+  return { clock, attempts, received, statuses, unauthorized, stream, stateSignals };
 }
 
 // Minimal typing of the Node process object used to watch unhandled rejections.
@@ -858,5 +862,62 @@ describe('stream', () => {
     h.stream.start();
     await h.clock.settle();
     expect(h.attempts).toHaveLength(1);
+  });
+
+  // W1: a state frame goes to onStateChange and never becomes a notification
+  it('W1: a state frame goes to onStateChange and never becomes a notification', async () => {
+    const h = setup();
+    h.stream.start();
+    await h.clock.settle();
+    attemptAt(h.attempts, 0).open();
+    await h.clock.settle();
+    attemptAt(h.attempts, 0).send('event: state\ndata: {"kind":"state","application_id":"app-1","job_id":"job-1","status":"withdrawn"}\n\n');
+    await h.clock.settle();
+    expect(h.stateSignals).toHaveLength(1);
+    expect(h.stateSignals[0]).toEqual({ kind: 'state', application_id: 'app-1', job_id: 'job-1', status: 'withdrawn' });
+    expect(h.received).toEqual([]);
+    expect(lastStatus(h)).toBe('live');
+  });
+
+  // W2: a state frame does not move Last-Event-ID
+  it('W2: a state frame does not move Last-Event-ID', async () => {
+    const h = setup();
+    h.stream.start();
+    await h.clock.settle();
+    attemptAt(h.attempts, 0).open();
+    await h.clock.settle();
+    // A notification frame sets Last-Event-ID
+    attemptAt(h.attempts, 0).send(notificationFrame(notification(nid(1))));
+    await h.clock.settle();
+    expect(h.received).toHaveLength(1);
+    // A state frame has no id and must not change Last-Event-ID
+    attemptAt(h.attempts, 0).send('event: state\ndata: {"kind":"state","application_id":"app-1","job_id":"job-1","status":"withdrawn"}\n\n');
+    await h.clock.settle();
+    expect(h.stateSignals).toHaveLength(1);
+    // End and reconnect: Last-Event-ID is still nid(1), not the state frame (which has none)
+    attemptAt(h.attempts, 0).end();
+    await h.clock.settle();
+    await h.clock.advance(1000);
+    expect(h.attempts).toHaveLength(2);
+    expect(attemptAt(h.attempts, 1).headers.get('Last-Event-ID')).toBe(nid(1));
+  });
+
+  // W7: a state frame calls onStateChange with its application_id and does not move lastEventId
+  it('W7: a state frame calls onStateChange with its application_id and does not move lastEventId', async () => {
+    const h = setup();
+    h.stream.start();
+    await h.clock.settle();
+    attemptAt(h.attempts, 0).open();
+    await h.clock.settle();
+    // Two identical state frames: both delivered to onStateChange, no notification
+    attemptAt(h.attempts, 0).send('event: state\ndata: {"kind":"state","application_id":"app-1","job_id":"job-1","status":"withdrawn"}\n\n');
+    attemptAt(h.attempts, 0).send('event: state\ndata: {"kind":"state","application_id":"app-1","job_id":"job-1","status":"withdrawn"}\n\n');
+    await h.clock.settle();
+    expect(h.stateSignals).toHaveLength(2);
+    expect(h.stateSignals[0]).toEqual({ kind: 'state', application_id: 'app-1', job_id: 'job-1', status: 'withdrawn' });
+    expect(h.stateSignals[1]).toEqual({ kind: 'state', application_id: 'app-1', job_id: 'job-1', status: 'withdrawn' });
+    expect(h.received).toEqual([]);
+    // Last-Event-ID is null: no notification frame was ever seen
+    expect(h.attempts[0]?.headers.get('Last-Event-ID')).toBeNull();
   });
 });

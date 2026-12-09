@@ -5,6 +5,7 @@ import { useSession } from '../state/session';
 
 export interface ApplicationReviewProps {
   applicationId: string;
+  refreshKey?: number;
   onClose(): void;
 }
 
@@ -58,17 +59,21 @@ function JobLine({ job }: { job: Lookup<Job> }) {
 }
 
 export function ApplicationReview(props: ApplicationReviewProps) {
-  const { applicationId, onClose } = props;
+  const { applicationId, onClose, refreshKey } = props;
   const { api } = useSession();
   const [application, setApplication] = useState<Application | null>(null);
   const [applicant, setApplicant] = useState<Lookup<PublicUser>>({ state: 'loading' });
   const [job, setJob] = useState<Lookup<Job>>({ state: 'loading' });
   const [error, setError] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<string | null>(null);
   const [deciding, setDeciding] = useState(false);
   const status = application?.status ?? null;
   // Every load and every application id bumps the generation: an answer of an older one is ignored.
   const generation = useRef(0);
-  // A ref, not only `deciding`: two clicks in one tick must send one request.
+  // Separate generation for reloads triggered by refreshKey: a reload never touches inFlight or deciding.
+  const reloadGeneration = useRef(0);
+  // True once a reload of this application has answered: the older initial load must not overwrite it then.
+  const reloadAnswered = useRef(false);
   const inFlight = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -103,25 +108,7 @@ export function ApplicationReview(props: ApplicationReviewProps) {
     [api],
   );
 
-  // Used after a 409 only: the status changed under us, the applicant and the job are the same.
-  const refreshStatus = useCallback(
-    (mine: number): void => {
-      Promise.resolve()
-        .then(() => api.getApplication(applicationId))
-        .then(
-          (answer) => {
-            if (mine !== generation.current) return;
-            setApplication(answer);
-          },
-          (caught: unknown) => {
-            if (mine !== generation.current) return;
-            setError(errorText(caught));
-          },
-        );
-    },
-    [api, applicationId],
-  );
-
+  // Effect 1: load by id (deps [api, applicationId]) — resets everything, bumps generation.
   useEffect(() => {
     const mine = ++generation.current;
     inFlight.current = false;
@@ -130,12 +117,16 @@ export function ApplicationReview(props: ApplicationReviewProps) {
     setJob({ state: 'loading' });
     setError(null);
     setDeciding(false);
+    setDecisionError(null);
+    // A reload that answers before this load does (refreshKey) must not be overwritten by this older answer.
+    reloadAnswered.current = false;
     Promise.resolve()
       .then(() => api.getApplication(applicationId))
       .then(
         (answer) => {
           if (mine !== generation.current) return;
-          setApplication(answer);
+          // Set unless a reload already answered (that answer is newer); a failed reload leaves this one in place.
+          if (!reloadAnswered.current) setApplication(answer);
           loadDetails(mine, answer);
         },
         (caught: unknown) => {
@@ -149,6 +140,32 @@ export function ApplicationReview(props: ApplicationReviewProps) {
     };
   }, [api, applicationId, loadDetails]);
 
+  // Effect 2: reload (deps [api, applicationId, refreshKey]) — bumps reloadGeneration, only updates application.
+  // Does NOT touch inFlight, deciding, or generation. The mount run and an id change are left to effect 1 (which
+  // loads the application), so a mount fires one getApplication, and only a refreshKey change reloads.
+  const seen = useRef({ applicationId, refreshKey });
+  useEffect(() => {
+    if (seen.current.applicationId !== applicationId) {
+      seen.current = { applicationId, refreshKey };
+      return;
+    }
+    if (seen.current.refreshKey === refreshKey) return;
+    seen.current = { applicationId, refreshKey };
+    const mine = ++reloadGeneration.current;
+    Promise.resolve()
+      .then(() => api.getApplication(applicationId))
+      .then(
+        (answer) => {
+          if (mine !== reloadGeneration.current) return;
+          reloadAnswered.current = true;
+          setApplication(answer);
+        },
+        () => {
+          // A failed reload is silent: keep the current state and wait for the next reload or own action.
+        },
+      );
+  }, [api, applicationId, refreshKey]);
+
   // Focus moves to the heading when the review is shown.
   useEffect(() => {
     headingRef.current?.focus();
@@ -159,7 +176,7 @@ export function ApplicationReview(props: ApplicationReviewProps) {
     inFlight.current = true;
     const mine = generation.current;
     setDeciding(true);
-    setError(null);
+    setDecisionError(null);
     Promise.resolve()
       .then(() => api.decide(applicationId, decision))
       .then(
@@ -167,21 +184,34 @@ export function ApplicationReview(props: ApplicationReviewProps) {
           if (mine !== generation.current) return;
           inFlight.current = false;
           setDeciding(false);
+          // Own action: any reload still in flight is now older than this decision and must not overwrite it (reloadNow).
+          reloadGeneration.current += 1;
           setApplication(answer);
         },
         (caught: unknown) => {
           if (mine !== generation.current) return;
           inFlight.current = false;
           setDeciding(false);
-          setError(errorText(caught));
-          // A 409 means the status changed under us: reload it so the real status shows.
-          if (caught instanceof ApiError && caught.status === 409) refreshStatus(mine);
+          if (caught instanceof ApiError && caught.status === 409) {
+            // A 409 means the status changed under us: say so, and reload it so the real status shows.
+            setDecisionError(errorText(caught));
+            const rgen = ++reloadGeneration.current;
+            api.getApplication(applicationId).then(
+              (ans) => {
+                if (rgen !== reloadGeneration.current) return;
+                setApplication(ans);
+              },
+              () => {},
+            );
+          } else {
+            setDecisionError(errorText(caught));
+          }
         },
       );
   }
 
   return (
-    <section className="application-review panel-enter" aria-busy={status === null && error === null}>
+    <section className="application-review panel-enter" aria-busy={status === null && error === null && decisionError === null}>
       <h2 ref={headingRef} tabIndex={-1}>
         Review application
       </h2>
@@ -190,7 +220,12 @@ export function ApplicationReview(props: ApplicationReviewProps) {
           {error}
         </p>
       )}
-      {status === null && error === null && (
+      {decisionError !== null && (
+        <p role="alert" className="form-error">
+          {decisionError}
+        </p>
+      )}
+      {status === null && error === null && decisionError === null && (
         <>
           <p className="visually-hidden">Loading…</p>
           <div className="skeleton-list" aria-hidden="true">

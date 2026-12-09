@@ -194,6 +194,8 @@ def to_notification(envelope: Envelope) -> Notification | None:
         recipient, actor = envelope.recruiter_id, envelope.candidate_id
     elif envelope.type in ("application.accepted", "application.rejected"):
         recipient, actor = envelope.candidate_id, envelope.recruiter_id
+    elif envelope.type == "application.withdrawn":
+        recipient, actor = envelope.recruiter_id, envelope.candidate_id
     else:
         return None
     return Notification(
@@ -206,6 +208,15 @@ def to_notification(envelope: Envelope) -> Notification | None:
         job_id=envelope.job_id,
         created_at=envelope.occurred_at,
     )
+
+
+def build_state_signal(envelope: Envelope) -> dict[str, str]:
+    return {
+        "kind": "state",
+        "application_id": envelope.application_id,
+        "job_id": envelope.job_id,
+        "status": envelope.status,
+    }
 
 
 def _epoch(created_at: str) -> int:

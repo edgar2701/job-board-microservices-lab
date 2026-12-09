@@ -196,6 +196,18 @@ paths:
 
         A heartbeat comment `: ping` is sent after 15 seconds without any frame. Clients ignore it.
 
+        A status change also arrives as a state frame, with no `id` (it is not stored, not replayed and does not
+        move `Last-Event-ID`):
+
+        ```
+        event: state
+        data: {"kind":"state","application_id":"<uuid>","job_id":"<uuid>","status":"accepted"}
+
+        ```
+
+        It is sent to both participants of the application for `submitted`, `accepted`, `rejected` and
+        `withdrawn`. A client that receives it reloads its applications; it does not show it as a notification.
+
         Without `Last-Event-ID` the stream sends only notifications that arrive after it opened. With
         `Last-Event-ID: <notification id>`, the server first replays every notification of the caller
         whose id sorts after that value (oldest first, read consistently from DynamoDB) when there are 100
@@ -360,8 +372,10 @@ components:
           $ref: "#/components/schemas/NotificationId"
         type:
           type: string
-          description: Only the three types that produce a notification. `application.withdrawn` is consumed and produces none.
-          enum: [application.submitted, application.accepted, application.rejected]
+          description: >-
+            The four application types. `application.submitted` and `application.withdrawn` go to the recruiter;
+            `application.accepted` and `application.rejected` go to the candidate.
+          enum: [application.submitted, application.accepted, application.rejected, application.withdrawn]
         recipient_id:
           type: string
           format: uuid

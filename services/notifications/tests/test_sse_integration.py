@@ -205,6 +205,10 @@ async def read_frame(lines) -> dict:
     fields: dict[str, str] = {}
     async for line in lines:
         if line == "":
+            # A state frame has no id and is not a notification: the readers here want notifications only.
+            if fields.get("event") == "state":
+                fields = {}
+                continue
             if fields:
                 return {"id": fields["id"], "event": fields["event"], "data": json.loads(fields["data"])}
             continue

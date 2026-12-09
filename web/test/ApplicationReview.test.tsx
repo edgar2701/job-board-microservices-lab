@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { it, expect, vi, afterEach, type Mock } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SessionProvider } from '../src/state/session';
 import { ApplicationReview } from '../src/components/ApplicationReview';
@@ -114,10 +114,10 @@ function fakeApi(): FakeApi {
 // Any real request would fail the test: no network in this file.
 const noNetwork = (): Promise<Response> => Promise.reject(new Error('no network in tests'));
 
-function tree(api: FakeApi, applicationId: string) {
+function tree(api: FakeApi, applicationId: string, refreshKey?: number) {
   return (
     <SessionProvider createApiFn={(): Api => api} fetchFn={noNetwork} timers={fakeClock()}>
-      <ApplicationReview applicationId={applicationId} onClose={vi.fn()} />
+      <ApplicationReview applicationId={applicationId} onClose={vi.fn()} refreshKey={refreshKey} />
     </SessionProvider>
   );
 }
@@ -239,4 +239,57 @@ it('a late profile answer for the previous application is ignored', async () => 
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByText('Ada Lovelace')).toBeNull();
   expect(screen.getByText('Grace Hopper')).toBeTruthy();
+});
+
+// W5: review: a refreshKey change reloads the application and shows the new status
+it('W5: a refreshKey change reloads the application and shows the new status', async () => {
+  const api = fakeApi();
+  api.getApplication.mockResolvedValueOnce(application(APP_ID, 'submitted', CANDIDATE_ID));
+  api.getApplication.mockResolvedValueOnce(application(APP_ID, 'accepted', CANDIDATE_ID));
+  const { rerender } = render(tree(api, APP_ID, 1));
+
+  await screen.findByText('Status: submitted');
+  expect(api.getApplication).toHaveBeenCalledTimes(1);
+
+  rerender(tree(api, APP_ID, 2));
+  await screen.findByText('Status: accepted');
+  expect(api.getApplication).toHaveBeenCalledTimes(2);
+});
+
+// W6: review: a refresh during a decision does not revert the status the decision set
+it('W6: a refresh during a decision does not revert the status the decision set', async () => {
+  const api = fakeApi();
+  const decideDeferred = deferred<Application>();
+  const reloadDeferred = deferred<Application>();
+  api.decide.mockImplementation(() => decideDeferred.promise);
+  api.getApplication.mockImplementation(() => reloadDeferred.promise);
+  api.getApplication.mockResolvedValueOnce(application(APP_ID, 'submitted', CANDIDATE_ID));
+  const { rerender } = render(tree(api, APP_ID, 1));
+  const user = userEvent.setup();
+
+  await screen.findByText('Status: submitted');
+  expect(accept().disabled).toBe(false);
+
+  // Start a decision (Accept clicked, promise pending)
+  await act(async () => {
+    await user.click(accept());
+  });
+  expect(accept().disabled).toBe(true);
+
+  // A refreshKey change triggers a reload while the decision is in flight
+  rerender(tree(api, APP_ID, 2));
+
+  // The decision resolves first
+  act(() => {
+    decideDeferred.resolve(application(APP_ID, 'accepted', CANDIDATE_ID));
+  });
+  await screen.findByText('Status: accepted');
+
+  // The reload resolves with the old status, but must not revert it. The async act lets its .then run before the check.
+  await act(async () => {
+    reloadDeferred.resolve(application(APP_ID, 'submitted', CANDIDATE_ID));
+  });
+  expect(screen.getByText('Status: accepted')).toBeTruthy();
+  expect(accept().disabled).toBe(true);
+  expect(reject().disabled).toBe(true);
 });

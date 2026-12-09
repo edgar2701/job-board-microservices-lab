@@ -573,4 +573,26 @@ describe('useLiveNotifications', () => {
     expect(result.current.state.order).toEqual([ID_0004, ID_0003, ID_0002]);
     expect(result.current.toasts.map((t) => t.id)).toEqual([ID_0004]);
   });
+
+  // W4: live: a reconnect asks for a reload of everything (onApplicationChanged with null)
+  it('W4: a reconnect asks for a reload of everything (onApplicationChanged with null)', async () => {
+    const { api, listNotifications } = fakeApi();
+    listNotifications.mockResolvedValue(page([]));
+    const onApplicationChanged = vi.fn();
+    const onUnauthorized = vi.fn();
+
+    const { result } = renderHook(() =>
+      useLiveNotifications({ token: 'token-a', api, onUnauthorized, onApplicationChanged }),
+    );
+    await act(async () => {});
+
+    // The stream comes up, drops, and comes back: on the way back the hook asks for a reload of everything.
+    const deps = streamAt(0).deps as unknown as { onStatus: (s: 'live' | 'reconnecting') => void };
+    act(() => deps.onStatus('live'));
+    act(() => deps.onStatus('reconnecting'));
+    act(() => deps.onStatus('live'));
+
+    expect(onApplicationChanged).toHaveBeenCalledWith(null);
+    expect(result.current.status).toBe('live');
+  });
 });

@@ -25,6 +25,7 @@ export interface LiveStreamDeps {
   onNotification: (n: AppNotification) => void;
   onStatus: (s: StreamStatus) => void;
   onUnauthorized: () => void;
+  onStateChange?: (signal: { kind: 'state'; application_id: string; job_id: string; status: string }) => void;
 }
 
 // One request to the stream endpoint and its timers.
@@ -112,9 +113,32 @@ export function createLiveStream(deps: LiveStreamDeps): { start(): void; stop():
     }
   }
 
-  // A frame of this attempt. Only a notification id is kept as Last-Event-ID; the notification is
-  // delivered whenever its JSON is valid and its id was not delivered yet.
+  // A frame of this attempt. A state frame carries a job-status signal and never updates
+  // Last-Event-ID. A notification frame keeps its id as Last-Event-ID and is delivered whenever
+  // its JSON is valid and its id was not delivered yet.
   function handleFrame(frame: SseFrame): void {
+    if (frame.event === 'state') {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(frame.data);
+      } catch {
+        return;
+      }
+      if (typeof payload !== 'object' || payload === null) return;
+      const state = payload as { kind?: unknown; application_id?: unknown; job_id?: unknown; status?: unknown };
+      if (state.kind !== 'state' || typeof state.application_id !== 'string' || typeof state.status !== 'string') return;
+      const applicationId = state.application_id;
+      const status = state.status;
+      // The signal carries the job id (contract §3); it is passed on as sent.
+      const jobId = typeof state.job_id === 'string' ? state.job_id : '';
+      callConsumer(() => {
+        if (deps.onStateChange !== undefined) {
+          deps.onStateChange({ kind: 'state', application_id: applicationId, job_id: jobId, status });
+        }
+      });
+      return;
+    }
+
     if (frame.id !== null && NOTIFICATION_ID_PATTERN.test(frame.id)) lastEventId = frame.id;
     if (frame.event !== 'notification') return;
 
