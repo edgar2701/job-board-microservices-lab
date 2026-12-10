@@ -46,7 +46,7 @@ Cardinality rule: no label holds an id, a raw path or a query string. Unmatched 
 
 ## Limits
 
-- Limits (`compose.yaml`): Prometheus 256m, Grafana 384m.
+- Limits (`compose.yaml`): Prometheus 256m, Grafana 512m (raised from 384m on 2026-12-09: it was OOM-killed at 384m while building its in-memory search index).
 - Grafana keeps its default `admin:admin` account. Anonymous Admin access is on and the port is bound to loopback. If the port is ever published beyond loopback, set `GF_SECURITY_ADMIN_PASSWORD` first.
 - Prometheus runs without tmpfs for `/prometheus`: a tmpfs counts the preallocated TSDB chunk segments written at block compaction against the container's memory limit.
 

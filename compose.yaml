@@ -172,7 +172,7 @@ services:
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
-    mem_limit: 384m
+    mem_limit: 512m
     logging: *logging
     <<: *hardened
     depends_on:
