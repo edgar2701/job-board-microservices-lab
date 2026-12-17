@@ -128,7 +128,7 @@ There are six services in `services/`. Each runs in one of two modes, on the sam
 | **kafka-ui** | `ghcr.io/kafbat/kafka-ui:v1.5.1` | `8090` | `tools` | `512m` | Read-only web UI (`READONLY=true`, `-Xmx320m`) to inspect topics and lag of `kafka`. |
 | **jaeger** | `jaegertracing/jaeger:2.23.0` | `16686` (UI), `4317` (gRPC), `4318` (HTTP) | `obs` | `384m` | OTLP receiver and trace UI (`GOMEMLIMIT=300MiB`, `/tmp` on tmpfs). Receives direct traces from the six services and from `telemetrygen`. |
 | **prometheus** | `prom/prometheus:v3.16.0` | `9090` | `obs` | `256m` | Scrapes `/metrics` of `jobs` and `applications` via `host.docker.internal` every 15s; 6h TSDB retention on the container layer (no `tmpfs`). Evaluates `slo.yml`. |
-| **grafana** | `grafana/grafana-oss:13.0.2` | `3000` | `obs` | `384m` | `red` and `logs` dashboards (anonymous Admin). Datasources: Prometheus, Loki (with derived field `trace_id` -> Jaeger) and Jaeger. |
+| **grafana** | `grafana/grafana-oss:13.0.2` | `3000` | `obs` | `512m` | `red` and `logs` dashboards (anonymous Admin). Datasources: Prometheus, Loki (with derived field `trace_id` -> Jaeger) and Jaeger. |
 | **loki** | `grafana/loki:3.7.10` | `3100` | `obs` | `192m` | JSON log store (TSDB on the container filesystem, 24h retention). Receives logs from `alloy`. |
 | **alloy** | `grafana/alloy:v1.22.0` | — | `obs` | `128m` | Discovers `training` containers via `/var/run/docker.sock:ro` and sends JSON logs to `loki`. |
 | **nginx** | `nginx:1.31.10-alpine` | `8088` | `gateway` | `32m` | Edge reverse proxy (`/auth/`, `/users/`, `/jobs/`, `/applications/`, `/search/`, `/notifications/`). Returns 404 for `/metrics`, disables buffering on `/notifications/stream`, and balances 50/50 to `notifications-b` when scaled. |
