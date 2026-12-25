@@ -40,9 +40,9 @@ Container, topic and data-store details are in [docs/architecture.md](docs/archi
 |---|---|---|---|
 | auth | Python 3.13, FastAPI | 8081 | Login only; there is no registration (the two seed accounts are provisioned). Issues RS256 JWTs. Argon2 password hashes. |
 | users | Kotlin 2.3.21, Ktor 3.6.1 | 8082 | User profiles. Publishes `users.events`. |
-| jobs | Go 1.27.4, `net/http` | 8083 | Recruiters publish and close job offers. Publishes `jobs.events`. Exposes `/metrics`. |
-| applications | Java 21, Spring Boot 4.2.0 | 8084 | Candidates apply and withdraw; recruiters decide. Consumes `jobs.events`, publishes `applications.events`. Exposes `/metrics`. |
-| search | Go 1.27.4, `net/http` | 8085 | Job search over Postgres full text (`tsvector` with a GIN index). Consumes `jobs.events`. |
+| jobs | Go 1.27.5, `net/http` | 8083 | Recruiters publish and close job offers. Publishes `jobs.events`. Exposes `/metrics`. |
+| applications | Java 21, Spring Boot 4.2.1 | 8084 | Candidates apply and withdraw; recruiters decide. Consumes `jobs.events`, publishes `applications.events`. Exposes `/metrics`. |
+| search | Go 1.27.5, `net/http` | 8085 | Job search over Postgres full text (`tsvector` with a GIN index). Consumes `jobs.events`. |
 | notifications | Python 3.13, FastAPI | 8086 | Consumes `applications.events`. Per-user inbox in DynamoDB, delivery queue in SQS, live SSE stream. |
 
 The React web app in `web/` is served by the nginx gateway at `http://127.0.0.1:8088/`.
@@ -74,7 +74,7 @@ The React web app in `web/` is served by the nginx gateway at `http://127.0.0.1:
 
 Toolchain versions, as the repository pins them (needed for hybrid mode and the test suites):
 
-- **Go 1.27.4:** the `go` directive in `services/jobs/go.mod` and `services/search/go.mod`. No `toolchain` line is set. The service images build with `golang:1.27.4`.
+- **Go 1.27.5:** the `go` directive in `services/jobs/go.mod` and `services/search/go.mod`. No `toolchain` line is set. The service images build with `golang:1.27.5`.
 - **Kotlin 2.3.21 and Gradle 9.9.2:** the Kotlin plugin version in `services/users/build.gradle.kts`; the Gradle wrapper (`gradle-9.9.2-bin`) in `services/users` and `services/applications`.
 - **JDK 21:** the Java toolchain is 21 in `services/users/build.gradle.kts` (`jvmToolchain(21)`) and `services/applications/build.gradle.kts` (`JavaLanguageVersion.of(21)`). The Java service images build with `eclipse-temurin:21.0.13.1_2`.
 - **Python 3.13:** `requires-python = ">=3.13"` and `.python-version` containing `3.13` in `services/auth` and `services/notifications`. No patch version is pinned for the host; the images use `python:3.13.18-slim-bookworm`.
@@ -197,7 +197,7 @@ Images are pinned by tag in `compose.yaml`. The service Dockerfiles pin their ba
 | Jaeger / Prometheus / Grafana / Loki / Alloy | `jaegertracing/jaeger:2.23.0` / `prom/prometheus:v3.16.0` / `grafana/grafana-oss:13.0.2` / `grafana/loki:3.7.10` / `grafana/alloy:v1.22.0` |
 | nginx / Kafka UI | `nginx:1.31.10-alpine` / `ghcr.io/kafbat/kafka-ui:v1.5.1` |
 | Tools and stubs | `ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.111.0` (`tools` profile, `just smoke-traces`) / `traefik/whoami:v1.12.0` (`gateway-stub`, `gateway` profile) |
-| Service build bases | `golang:1.27.4-alpine3.23`, `alpine:3.23.4`, `eclipse-temurin:21.0.13.1_2` (JDK and JRE, alpine-3.23), `python:3.13.18-slim-bookworm`, `ghcr.io/astral-sh/uv:0.13.10` |
+| Service build bases | `golang:1.27.5-alpine3.24`, `alpine:3.23.4`, `eclipse-temurin:21.0.13.1_2` (JDK and JRE, alpine-3.23), `python:3.13.18-slim-bookworm`, `ghcr.io/astral-sh/uv:0.13.10` |
 | AWS emulator | built locally from `Dockerfile.aws-emulator` on `public.ecr.aws/amazonlinux/amazonlinux:2023-minimal` |
 
 ## Limitations

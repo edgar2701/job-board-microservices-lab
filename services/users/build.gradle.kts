@@ -51,6 +51,14 @@ dependencies {
     implementation("ch.qos.logback:logback-classic:1.6.8")
     implementation("net.logstash.logback:logstash-logback-encoder:9.0")
 
+    // Security floors for transitive libraries: Jackson 2 (java-jwt), Jackson 3 (logstash encoder) and Guava (jwks-rsa).
+    // Remove each one when the library that brings it asks for that version or later.
+    implementation(platform("com.fasterxml.jackson:jackson-bom:2.22.3"))
+    implementation(platform("tools.jackson:jackson-bom:3.1.8"))
+    constraints {
+        implementation("com.google.guava:guava:33.7.2-jre")
+    }
+
     testImplementation("org.testcontainers:testcontainers-postgresql:2.0.5")
     testImplementation("io.ktor:ktor-server-test-host-jvm:$ktorVersion")
     testImplementation(kotlin("test"))

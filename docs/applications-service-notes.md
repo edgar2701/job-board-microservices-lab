@@ -69,12 +69,12 @@ Error codes by cause: wrong role 403, non-participant 404, malformed id 400.
 | Component | Version |
 |---|---|
 | JDK / Gradle wrapper | 21 / 9.9.2 |
-| Spring Boot (starters, BOM) | 4.2.0 (Framework 7.1.0, Security 7.2.0, Spring Kafka 4.2.0) |
-| kafka-clients (BOM) | 4.4.0 (works against a 4.3.2 broker) |
+| Spring Boot (starters, BOM) | 4.2.1 (Framework 7.1.1, Security 7.2.1, Spring Kafka 4.2.1, Tomcat 11.0.30) |
+| kafka-clients (BOM) | 4.4.0 (works against a 4.3.2 broker); snappy-java 1.1.10.11 and lz4-java 1.11.4 are raised in `build.gradle.kts` |
 | Flyway (BOM), flyway-database-postgresql | 12.11.0 |
-| PostgreSQL JDBC (BOM) | 42.7.14 |
+| PostgreSQL JDBC (BOM) | 42.7.15 |
 | HikariCP (BOM) | 7.1.0 |
-| Logback (BOM), logstash-logback-encoder | 1.6.6, 9.0 |
+| Logback (BOM), logstash-logback-encoder | 1.6.8, 9.0 |
 | opentelemetry-api | 1.68.0 |
 | Testcontainers PostgreSQL module (BOM) | 2.0.5 |
 | OpenTelemetry Java agent | 2.34.0, sha256 pinned in `services/applications/gradle.properties` |

@@ -1,6 +1,6 @@
 # Build context: services/search. Static binary (no cgo); the SQL migrations are embedded in it.
 # Pinned tags are the ones of services/jobs/Dockerfile. No secret enters an ARG, ENV or layer.
-FROM golang:1.27.4-alpine3.23 AS build
+FROM golang:1.27.5-alpine3.24 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
