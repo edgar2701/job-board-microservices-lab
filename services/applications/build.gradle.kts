@@ -7,6 +7,15 @@ import java.security.MessageDigest
 import org.gradle.api.GradleException
 import org.springframework.boot.gradle.plugin.SpringBootPlugin
 
+buildscript {
+    // Security floor for what the Spring Boot plugin brings. Remove it when the plugin brings that version or later.
+    dependencies {
+        constraints {
+            classpath("org.apache.commons:commons-lang3:3.18.0")
+        }
+    }
+}
+
 plugins {
     java
     application
