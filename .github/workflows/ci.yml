@@ -83,6 +83,9 @@ jobs:
           version: 0.13.10
           cache-dependency-glob: services/${{ matrix.service }}/uv.lock
       - run: uv sync --frozen
+      # test_devtoken.py runs the `just` recipes that sign the dev tokens, and skips without `just`.
+      - if: matrix.service == 'auth'
+        run: uv tool install rust-just==1.60.0
       - name: lint
         run: uv run --frozen ruff check .
       - name: unit tests

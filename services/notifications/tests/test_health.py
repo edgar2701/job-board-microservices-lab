@@ -61,6 +61,14 @@ def test_hanging_ping_is_answered_503_within_the_bound(make_app):
     assert elapsed < 3.0
 
 
+def _wait_for_threads(limit: int) -> int:
+    """The worker threads of the test client end shortly after each request, so give them a moment to go away."""
+    deadline = time.monotonic() + 5
+    while threading.active_count() > limit and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return threading.active_count()
+
+
 def test_repeated_calls_during_a_hung_ping_do_not_pile_up_threads(make_app):
     from fastapi.testclient import TestClient
 
@@ -78,7 +86,7 @@ def test_repeated_calls_during_a_hung_ping_do_not_pile_up_threads(make_app):
             response = client.get("/health")
             assert response.status_code == 503
             assert time.monotonic() - started < 3.0
-        assert threading.active_count() - before <= 1
+        assert _wait_for_threads(before + 1) <= before + 1
     finally:
         release.set()
 

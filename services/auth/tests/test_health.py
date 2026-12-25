@@ -70,6 +70,14 @@ def test_health_bounded_when_ping_hangs(key_file, key):
     assert elapsed < 3.5
 
 
+def _wait_for_threads(limit: int) -> int:
+    """The worker threads of the test client end shortly after each request, so give them a moment to go away."""
+    deadline = time.monotonic() + 5
+    while threading.active_count() > limit and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return threading.active_count()
+
+
 def test_repeated_health_calls_during_a_hung_ping_do_not_leak_threads(key_file, key):
     release = threading.Event()
 
@@ -87,7 +95,7 @@ def test_repeated_health_calls_during_a_hung_ping_do_not_leak_threads(key_file, 
             assert response.status_code == 503
             assert response.json() == {"status": "down"}
             assert time.monotonic() - started < 3.0
-        assert threading.active_count() - threads_before <= 1
+        assert _wait_for_threads(threads_before + 1) <= threads_before + 1
     finally:
         release.set()
 
