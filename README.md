@@ -258,6 +258,10 @@ The boundary is the loopback interface on a single-user Mac.
 - **Unused topic:** `notifications.events` is listed in `config/kafka/topics.txt`, but no service produces or consumes it.
 - **Demo recipes** (`just demo`, the `*-demo` recipes, `web-sse-check`) create jobs, applications and notifications on every run, under the seed accounts. They never create users. `just demo-clean apply` does not remove those jobs and applications; it only removes their Search rows (see [docs/runbook.md](docs/runbook.md)).
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Every commit needs a `Signed-off-by` line (`git commit -s`).
+
 ## License
 
 [MIT](LICENSE). Third-party notices are in [NOTICE](NOTICE).
