@@ -39,20 +39,21 @@ trap 'rm -rf "$TMP"' EXIT
 # 3. Export only what is committed (private paths never reach this point).
 git -C "$SRC" archive HEAD | tar -x -C "$TMP"
 
-# 4. Mirror into the destination, keeping its .git and deleting what was removed.
+# 4. Mirror into the destination, keeping its .git and deleting what was removed. -c compares contents: by size and date,
+# a change that keeps the size (a version number) could be skipped.
 if [ "$DRY_RUN" = 1 ]; then
-  rsync -ani --delete --exclude .git "$TMP/" "$DST/"
+  rsync -anic --delete --exclude .git "$TMP/" "$DST/"
   echo "publish-public: dry run, nothing copied or committed"
   exit 0
 fi
-rsync -a --delete --exclude .git "$TMP/" "$DST/"
+rsync -ac --delete --exclude .git "$TMP/" "$DST/"
 
-# 5. Commit in the public repo only if something changed.
+# 5. Commit in the public repo only if something changed. Signed off (-s): the DCO check rejects unsigned commits.
 git -C "$DST" add -A -f
 if git -C "$DST" diff --cached --quiet; then
   echo "publish-public: no changes since the last publication"
   exit 0
 fi
 git -C "$DST" diff --cached --stat
-git -C "$DST" commit -q -m "sync from private commit $SHA"
-echo "publish-public: committed in $DST. Push it yourself: git -C \"$DST\" push"
+git -C "$DST" commit -q -s -m "sync from private commit $SHA"
+echo "publish-public: committed in $DST on branch $(git -C "$DST" rev-parse --abbrev-ref HEAD). main only accepts pull requests: push a branch and open one."
