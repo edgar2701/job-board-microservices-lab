@@ -68,7 +68,7 @@ Error codes by cause: wrong role 403, non-participant 404, malformed id 400.
 ## Versions
 | Component | Version |
 |---|---|
-| JDK / Gradle wrapper | 21 / 9.9.2 |
+| JDK / Gradle wrapper | 21 / 9.9.4 |
 | Spring Boot (starters, BOM) | 4.2.1 (Framework 7.1.1, Security 7.2.1, Spring Kafka 4.2.1, Tomcat 11.0.30) |
 | kafka-clients (BOM) | 4.4.0 (works against a 4.3.2 broker); snappy-java 1.1.10.11 and lz4-java 1.11.4 are raised in `build.gradle.kts` |
 | Flyway (BOM), flyway-database-postgresql | 12.11.0 |

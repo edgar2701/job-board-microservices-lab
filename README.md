@@ -75,7 +75,7 @@ The React web app in `web/` is served by the nginx gateway at `http://127.0.0.1:
 Toolchain versions, as the repository pins them (needed for hybrid mode and the test suites):
 
 - **Go 1.27.5:** the `go` directive in `services/jobs/go.mod` and `services/search/go.mod`. No `toolchain` line is set. The service images build with `golang:1.27.5`.
-- **Kotlin 2.3.21 and Gradle 9.9.2:** the Kotlin plugin version in `services/users/build.gradle.kts`; the Gradle wrapper (`gradle-9.9.2-bin`) in `services/users` and `services/applications`.
+- **Kotlin 2.3.21 and Gradle 9.9.4:** the Kotlin plugin version in `services/users/build.gradle.kts`; the Gradle wrapper (`gradle-9.9.4-bin`) in `services/users` and `services/applications`.
 - **JDK 21:** the Java toolchain is 21 in `services/users/build.gradle.kts` (`jvmToolchain(21)`) and `services/applications/build.gradle.kts` (`JavaLanguageVersion.of(21)`). The Java service images build with `eclipse-temurin:21.0.13.1_2`.
 - **Python 3.13:** `requires-python = ">=3.13"` and `.python-version` containing `3.13` in `services/auth` and `services/notifications`. No patch version is pinned for the host; the images use `python:3.13.18-slim-bookworm`.
 - **uv:** not pinned on the host. The Auth and Notifications image builds use `ghcr.io/astral-sh/uv:0.13.10`.
