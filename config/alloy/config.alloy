@@ -18,7 +18,7 @@ discovery.relabel "svc" {
 
   rule {
     source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
-    regex         = "auth|users|jobs|applications|notifications"
+    regex         = "auth|users|jobs|applications|search|notifications|notifications-b"
     action        = "keep"
   }
 

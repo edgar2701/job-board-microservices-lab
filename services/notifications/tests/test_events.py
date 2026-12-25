@@ -1,6 +1,5 @@
 """Envelope validation, derivation and the failure classification (no Kafka, no AWS)."""
 
-import copy
 import json
 from datetime import UTC, datetime
 

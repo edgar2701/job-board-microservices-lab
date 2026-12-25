@@ -3,13 +3,15 @@ groups:
     interval: 15s
     rules:
       # SLI: share of requests answered with a 5xx over the last 5 minutes (/health and /metrics are not counted).
+      # The 5xx sum falls back to 0 when no 5xx series exists, so a service with traffic and no errors reads 0, not
+      # "no data". With no traffic at all the denominator is absent and so is the ratio.
       - record: service:http_error_ratio:rate5m
-        expr: sum(rate(http_server_requests_total{job="jobs",status=~"5.."}[5m])) / sum(rate(http_server_requests_total{job="jobs"}[5m]))
+        expr: (sum(rate(http_server_requests_total{job="jobs",status=~"5.."}[5m])) or vector(0)) / sum(rate(http_server_requests_total{job="jobs"}[5m]))
         labels:
           service: jobs
 
       - record: service:http_error_ratio:rate5m
-        expr: sum(rate(http_server_requests_seconds_count{job="applications",status=~"5.."}[5m])) / sum(rate(http_server_requests_seconds_count{job="applications"}[5m]))
+        expr: (sum(rate(http_server_requests_seconds_count{job="applications",status=~"5.."}[5m])) or vector(0)) / sum(rate(http_server_requests_seconds_count{job="applications"}[5m]))
         labels:
           service: applications
 
@@ -21,3 +23,13 @@ groups:
           severity: page
         annotations:
           summary: "5 percent errors against a 1 percent budget (burn rate 5)"
+
+      # A scraped service that does not answer /metrics: its 5xx never reach the metrics, so the burn alert cannot see
+      # it. up == 0 for 2 minutes is the signal. Only jobs and applications are scraped.
+      - alert: ServiceDown
+        expr: up{job=~"jobs|applications"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.job }} does not answer its /metrics scrape"

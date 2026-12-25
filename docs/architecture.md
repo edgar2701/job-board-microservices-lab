@@ -201,7 +201,7 @@ On the read routes (`GET /`, `POST /{id}/read`, and `GET /stream` replay and liv
 
 1. **`notifications.events` unused:** the topic and its DLQ exist, but no code produces or consumes them.
 2. **`users.events` has no consumer.**
-3. **Alloy log filter:** `config/alloy/config.alloy` matches `auth|users|jobs|applications|notifications`, so logs from `search` and from the second instance `notifications-b` are not collected.
+3. **Alloy log filter:** `config/alloy/config.alloy` matches `auth|users|jobs|applications|search|notifications|notifications-b`, so the logs of `search` and of the second Notifications instance are collected. Confirm in Loki after `docker compose restart alloy`; that check is pending because it needs the stack running.
 4. **Event status values:** `notifications` consumes `applications.events` and accepts `submitted`, `accepted`, `rejected` and `withdrawn`. The contract's event description mentions `open` and `closed` states, which belong to `jobs.events`.
 5. **Inconsistent `sub` validation:** `applications` accepts only lowercase hex in the `sub` UUID, while `users` accepts mixed case.
 6. **Login throttle:** the counter is incremented before the password is checked and is cleared only on a successful login, so every attempt counts toward the limit.

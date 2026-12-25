@@ -76,7 +76,7 @@ fun Application.installAuth(key: RSAPublicKey) {
             validate { credential ->
                 val payload = credential.payload
                 val subject = payload.subject
-                val subjectIsUuid = subject != null && UUID_SHAPE.matches(subject)
+                val subjectIsUuid = subject != null && CANONICAL_SUB.matches(subject)
                 if (subjectIsUuid && payload.expiresAt != null) JWTPrincipal(payload) else null
             }
             challenge { _, _ ->
@@ -94,6 +94,6 @@ fun Application.installAuth(key: RSAPublicKey) {
 /** The caller's user id, from the verified `sub` claim. Only valid inside an authenticated route. */
 fun ApplicationCall.callerId(): UUID {
     val subject = checkNotNull(principal<JWTPrincipal>()).payload.subject
-    require(UUID_SHAPE.matches(subject)) { "verified sub is not a canonical UUID" }
+    require(CANONICAL_SUB.matches(subject)) { "verified sub is not a canonical UUID" }
     return UUID.fromString(subject)
 }

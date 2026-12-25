@@ -1,0 +1,16 @@
+# Minimal rule set. Other linters are not enforced yet.
+# The integration tag is linted too: some helpers are used only by files with that tag.
+version: "2"
+
+run:
+  build-tags:
+    - integration
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused

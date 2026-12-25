@@ -7,7 +7,7 @@ What is exposed, how it is scraped, and what is deliberately left out.
 - Jobs (Go): `GET /metrics` on `127.0.0.1:8083`, Prometheus text, no token.
 - Applications (Java): `GET /metrics` on `127.0.0.1:8084`, Prometheus text, no token.
 - Prometheus: `127.0.0.1:9090` (compose service `prometheus`, profile `obs`, image `prom/prometheus:v3.16.0`, retention 6 h). Data lives in the container layer, not on tmpfs.
-- Grafana: `127.0.0.1:3000` (compose service `grafana`, profile `obs`, image `grafana/grafana-oss:13.0.2`). Anonymous access with the Admin role, login form disabled, so no password is needed. Local lab only.
+- Grafana: `127.0.0.1:3000` (compose service `grafana`, profile `obs`, image `grafana/grafana-oss:13.0.2`). Anonymous access with the Viewer role (read only). The admin password is `GRAFANA_ADMIN_PASSWORD` in `.env`, written by `just init`; the login form is disabled, so it is used through the API with basic auth only. Local lab only.
 - The gateway answers 404 for any path ending in `/metrics`, with or without a trailing slash (`config/nginx/templates/default.conf.template`). Prometheus scrapes the services through their published loopback ports (`host.docker.internal:8083` and `:8084`), never through the gateway.
 
 ## Names and labels (RED)
@@ -47,7 +47,7 @@ Cardinality rule: no label holds an id, a raw path or a query string. Unmatched 
 ## Limits
 
 - Limits (`compose.yaml`): Prometheus 256m, Grafana 512m (raised from 384m on 2026-12-09: it was OOM-killed at 384m while building its in-memory search index).
-- Grafana keeps its default `admin:admin` account. Anonymous Admin access is on and the port is bound to loopback. If the port is ever published beyond loopback, set `GF_SECURITY_ADMIN_PASSWORD` first.
+- Grafana's admin password is `GRAFANA_ADMIN_PASSWORD` from `.env` (not the default `admin`), and anonymous access is Viewer only. The port is bound to loopback; it still needs the admin password before it is ever published beyond loopback.
 - Prometheus runs without tmpfs for `/prometheus`: a tmpfs counts the preallocated TSDB chunk segments written at block compaction against the container's memory limit.
 
 ## SLO and burn alert

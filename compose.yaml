@@ -12,6 +12,7 @@ services:
   postgres:
     image: postgres:17-alpine
     profiles: [core]
+    restart: unless-stopped
     ports: ["127.0.0.1:5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -33,6 +34,7 @@ services:
   valkey:
     image: valkey/valkey:8.0-alpine
     profiles: [core]
+    restart: unless-stopped
     ports: ["127.0.0.1:6379:6379"]
     tmpfs: [/data]
     mem_limit: 128m
@@ -50,6 +52,7 @@ services:
   kafka:
     image: apache/kafka:4.3.2
     profiles: [events]
+    restart: unless-stopped
     ports: ["127.0.0.1:9092:9092"]
     volumes:
       - kafkadata:/var/lib/kafka/data
@@ -87,6 +90,7 @@ services:
   jaeger:
     image: jaegertracing/jaeger:2.23.0
     profiles: [obs]
+    restart: unless-stopped
     ports:
       - "127.0.0.1:16686:16686"
       - "127.0.0.1:4317:4317"
@@ -128,6 +132,8 @@ services:
       start_period: 20s
 
   aws-emulator:
+    # No restart policy on purpose: the CA changes on every start, so an automatic restart would leave
+    # notifications with the old CA until `just services-up` (see docs/aws-emulator-notes.md).
     build: { context: ., dockerfile: Dockerfile.aws-emulator }
     image: training/aws-emulator:local
     profiles: [aws]
@@ -140,6 +146,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.16.0
     profiles: [obs]
+    restart: unless-stopped
     ports: ["127.0.0.1:9090:9090"]
     volumes:
       - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -159,6 +166,7 @@ services:
   grafana:
     image: grafana/grafana-oss:13.0.2
     profiles: [obs]
+    restart: unless-stopped
     ports: ["127.0.0.1:3000:3000"]
     volumes:
       - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -168,7 +176,8 @@ services:
         tmpfs: { mode: 0o1777 }
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run 'just init'}
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
@@ -188,6 +197,7 @@ services:
     # Logs store. Image has no shell, wget or curl: no container healthcheck; readiness is checked from the host (/ready).
     image: grafana/loki:3.7.10
     profiles: [obs]
+    restart: unless-stopped
     ports: ["127.0.0.1:3100:3100"]
     volumes:
       - ./config/loki:/etc/loki:ro
@@ -202,6 +212,7 @@ services:
     # /var/run/docker.sock is mounted :ro, which does NOT make the Docker API read-only (see docs/logging-notes.md).
     image: grafana/alloy:v1.22.0
     profiles: [obs]
+    restart: unless-stopped
     volumes:
       - ./config/alloy:/etc/alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro

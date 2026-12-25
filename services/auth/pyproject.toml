@@ -31,6 +31,7 @@ dev = [
     "fakeredis==2.41.0",
     "httpx==0.28.1",
     "pytest==9.2.0",
+    "ruff==0.17.7",
     "testcontainers[postgres]==4.15.0",
 ]
 
@@ -40,3 +41,9 @@ markers = [
 ]
 testpaths = ["tests"]
 addopts = "-m 'not integration'"
+
+[tool.ruff.lint]
+# Minimal rule set. E501 is line-length style. B008 flags FastAPI Depends() defaults, the framework idiom.
+# B905 (zip without strict) is not enforced yet.
+select = ["E", "F", "B"]
+ignore = ["E501", "B008", "B905"]
