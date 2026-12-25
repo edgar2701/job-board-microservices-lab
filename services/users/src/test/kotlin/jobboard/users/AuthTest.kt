@@ -212,6 +212,20 @@ class AuthTest {
     }
 
     @Test
+    fun `a subject in uppercase hex is 401 and the canonical lowercase one passes`() = authApp {
+        val key = TestKeys.pair.private as RSAPrivateKey
+        // A valid token needs exp (the validator requires it), so the helper adds it to signedBase.
+        fun tokenFor(sub: String) = signedBase(sub)
+            .withExpiresAt(Date(System.currentTimeMillis() + 300_000))
+            .sign(Algorithm.RSA256(null, key))
+        val lower = UUID.randomUUID().toString()
+        // Control: the canonical subject reaches the repository, which answers not found.
+        assertEquals(404, getWithToken(tokenFor(lower)).status.value)
+        // Auth issues lowercase only; the contract asks for the canonical form, so capitals are rejected.
+        assertUnauthorized(getWithToken(tokenFor(lower.uppercase())))
+    }
+
+    @Test
     fun `loadPublicKeyFromFile refuses an unset path and names the variable`() {
         val ex = assertFailsWith<IllegalArgumentException> { loadPublicKeyFromFile(null) }
         assertTrue(ex.message!!.contains("JWT_PUBLIC_KEY_FILE"), ex.message)

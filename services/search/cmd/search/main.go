@@ -118,7 +118,8 @@ func run(log *slog.Logger) error {
 	stopConsumer := func() {
 		cancelCons()
 		select {
-		case <-consumerDone:
+		case err := <-consumerDone:
+			_ = err // already logged by the goroutine above
 		case <-time.After(consumerStopTimeout):
 			log.Warn("consumer did not stop within the shutdown budget")
 		}

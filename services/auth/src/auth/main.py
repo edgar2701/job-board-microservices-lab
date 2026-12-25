@@ -5,7 +5,8 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -169,13 +170,27 @@ class HttpConventions:
             )
 
 
-def _ping_bounded(executor: ThreadPoolExecutor, ping: Callable[[], bool]) -> bool:
-    # One worker per app: a hung ping occupies it, later calls queue behind it and time out
-    # without creating new threads.
-    try:
-        return bool(executor.submit(ping).result(timeout=PING_TIMEOUT_SECONDS))
-    except Exception:
-        return False
+class _Pinger:
+    """At most one ping in flight. Calls that arrive while a ping runs wait for that same ping, up to
+    PING_TIMEOUT_SECONDS, and share its result: a slow but healthy ping is not reported as down. Only a call that
+    finds no ping in flight submits one, so a hung ping never has more pings queued behind it."""
+
+    def __init__(self, ping: Callable[[], bool]):
+        self._ping = ping
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="health-ping")
+        self._lock = threading.Lock()
+        self._inflight: Future | None = None
+
+    def check(self) -> bool:
+        with self._lock:
+            future = self._inflight
+            if future is None or future.done():
+                future = self._executor.submit(self._ping)
+                self._inflight = future
+        try:
+            return bool(future.result(timeout=PING_TIMEOUT_SECONDS))
+        except Exception:
+            return False
 
 
 def create_app(settings: Settings, deps: Deps) -> FastAPI:
@@ -184,12 +199,12 @@ def create_app(settings: Settings, deps: Deps) -> FastAPI:
     app.state.deps = deps
     install_problem_handlers(app)
     app.add_middleware(HttpConventions)
-    ping_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="health-ping")
+    pinger = _Pinger(deps.ping)
     repo = CredentialRepo(deps.pool)
 
     @app.get("/health")
     def health() -> JSONResponse:
-        if _ping_bounded(ping_executor, deps.ping):
+        if pinger.check():
             return JSONResponse({"status": "up"}, status_code=200)
         return JSONResponse({"status": "down"}, status_code=503)
 

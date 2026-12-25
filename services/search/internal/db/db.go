@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5"
@@ -26,17 +27,38 @@ const (
 	migrateLockObj   = 0
 )
 
+// connectTimeout and statementTimeoutMs bound what a Postgres that accepts connections but does not answer can
+// hold: without them a query waits forever and the consumer partition stalls.
+const (
+	connectTimeout     = 5 * time.Second
+	statementTimeoutMs = "5000"
+)
+
 var migrationName = regexp.MustCompile(`^V([0-9]+)__[A-Za-z0-9_]+\.sql$`)
 
-// Open creates the pool (at most 4 connections). It does not connect; Migrate and Ping do.
-// The otelpgx tracer uses the global tracer provider, so tracing needs no change here.
-func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
+// poolConfig is the configuration of Open. Errors never echo the URL.
+func poolConfig(url string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, errors.New("DATABASE_URL is not a valid Postgres URL")
 	}
 	cfg.MaxConns = maxConns
+	cfg.ConnConfig.ConnectTimeout = connectTimeout
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	cfg.ConnConfig.RuntimeParams["statement_timeout"] = statementTimeoutMs
 	cfg.ConnConfig.Tracer = otelpgx.NewTracer()
+	return cfg, nil
+}
+
+// Open creates the pool (at most 4 connections). It does not connect; Migrate and Ping do.
+// The otelpgx tracer uses the global tracer provider, so tracing needs no change here.
+func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	cfg, err := poolConfig(url)
+	if err != nil {
+		return nil, err
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, errors.New("cannot create the database pool")

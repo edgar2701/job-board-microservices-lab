@@ -17,6 +17,8 @@ init:
     docker info >/dev/null 2>&1 || { echo "start colima"; exit 1; }
     if [ -f .env ]; then
       echo "regenerating .env.host from existing .env"
+      # Grafana admin password: added once to an .env created before it existed; never printed.
+      grep -q '^GRAFANA_ADMIN_PASSWORD=' .env || printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "$(openssl rand -hex 16)" >> .env
     elif docker volume inspect training_pgdata >/dev/null 2>&1; then
       echo "old volumes hold old passwords: run just nuke"; exit 1
     else
@@ -320,7 +322,7 @@ auth-demo:
 # Users service tests (Testcontainers needs the Colima socket from scripts/env.sh). Only KAFKA_BOOTSTRAP_SERVERS
 # is taken from .env.host; the rest of the file is not exported to the JVM.
 users-test:
-    ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep -E '^KAFKA_BOOTSTRAP_SERVERS=' .env.host 2>/dev/null | tail -n1 | cut -d= -f2- || true)"; cd services/users && ./gradlew test )
+    ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep -E '^KAFKA_BOOTSTRAP_SERVERS=' .env.host 2>/dev/null | tail -n1 | cut -d= -f2- || true)"; cd services/users && ./gradlew test --rerun-tasks )
 
 # Integration tier (tags integration and kafka): real Postgres and Valkey through Testcontainers, so Docker must run
 users-test-integration:
@@ -613,7 +615,7 @@ search-demo:
 applications-test:
     #!/usr/bin/env bash
     set -euo pipefail
-    ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep '^KAFKA_BOOTSTRAP_SERVERS=' .env.host | cut -d= -f2-)"; cd services/applications && ./gradlew test )
+    ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep '^KAFKA_BOOTSTRAP_SERVERS=' .env.host | cut -d= -f2-)"; cd services/applications && ./gradlew test --rerun-tasks )
 
 # Applications integration tier (tag integration: Postgres via Testcontainers, KafkaIT); needs Docker
 applications-test-integration:
@@ -930,3 +932,39 @@ notifications-run:
 # Copies the committed tree to training-public and commits there. Never pushes.
 publish-public:
     bash scripts/publish-public.sh
+
+# Prometheus rule tests: promtool from the pinned image; the config directory is mounted at /p, so
+# rules/slo.yml resolves inside the test. Needs Docker. Not part of check, so check still runs with Colima stopped.
+slo-test:
+    docker run --rm -v "$PWD/config/prometheus:/p:ro" --entrypoint promtool prom/prometheus:v3.16.0 test rules /p/slo_test.yml
+
+# Spec lint: Redocly for OpenAPI, the AsyncAPI CLI for AsyncAPI, both pinned. docs/asyncapi/common.yaml is a
+# components fragment (not a document), so it is checked through the per-service files that $ref it.
+specs-lint:
+    npx --yes @redocly/cli@2.94.0 lint docs/openapi/*.yaml
+    for f in docs/asyncapi/applications.yaml docs/asyncapi/jobs.yaml docs/asyncapi/notifications.yaml docs/asyncapi/search.yaml docs/asyncapi/users.yaml; do npx --yes @asyncapi/cli@6.3.1 validate "$f"; done
+
+# Go lint: golangci-lint v2.16.0 with services/jobs/.golangci.yml; the integration tag is included.
+jobs-lint:
+    cd services/jobs && go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
+
+# Go lint: golangci-lint v2.16.0 with services/search/.golangci.yml; the integration tag is included.
+search-lint:
+    cd services/search && go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
+
+# Python lint: ruff, rule set in services/auth/pyproject.toml.
+auth-lint:
+    cd services/auth && uv run --frozen ruff check .
+
+# Python lint: ruff, rule set in services/notifications/pyproject.toml.
+notifications-lint:
+    cd services/notifications && uv run --frozen ruff check .
+
+# Local gate: every unit tier, the lint recipes and web lint. Runs each one even after a failure, prints a summary, exits non-zero if any failed.
+check:
+    #!/usr/bin/env bash
+    fail=0
+    for r in auth-test users-test jobs-test applications-test search-test notifications-test jobs-lint search-lint auth-lint notifications-lint specs-lint web-test web-lint; do
+        if just "$r"; then echo "check: $r OK"; else echo "check: $r FAIL"; fail=1; fi
+    done
+    exit "$fail"

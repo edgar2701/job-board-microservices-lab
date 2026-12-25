@@ -3,6 +3,11 @@
 # Pinned tags were checked on the registry on 2026-11-25. No secret enters an ARG, ENV or layer.
 FROM eclipse-temurin:21.0.13.1_2-jdk-alpine-3.23 AS build
 WORKDIR /src
+# Dependencies first: these layers change only when the build files change, so an edit under src/ reuses them.
+# The wrapper and gradle/ come with the build files.
+COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
+COPY gradle ./gradle
+RUN ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx768m dependencies --configuration runtimeClasspath > /dev/null
 COPY . .
 RUN ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx768m installDist downloadOtelAgent
 

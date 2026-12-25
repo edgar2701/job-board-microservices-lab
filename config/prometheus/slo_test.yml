@@ -69,3 +69,36 @@ tests:
       - eval_time: 7m
         alertname: ServiceErrorBudgetBurn
         exp_alerts: []
+
+  # (e) Traffic without any 5xx series: the ratio is 0, not absent.
+  - name: traffic without 5xx gives ratio 0
+    interval: 15s
+    input_series:
+      - series: 'http_server_requests_total{job="jobs",status="200"}'
+        values: '0+90x40'
+    promql_expr_test:
+      - expr: service:http_error_ratio:rate5m{service="jobs"}
+        eval_time: 5m
+        exp_samples:
+          - labels: '{__name__="service:http_error_ratio:rate5m", service="jobs"}'
+            value: 0
+
+  # (f) A scraped service that stops answering /metrics: up == 0 for 2m fires ServiceDown.
+  - name: jobs scrape down fires ServiceDown after 2m
+    interval: 15s
+    input_series:
+      - series: 'up{job="jobs",instance="host.docker.internal:8083"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              job: jobs
+              instance: "host.docker.internal:8083"
+              severity: page
+            exp_annotations:
+              summary: "jobs does not answer its /metrics scrape"

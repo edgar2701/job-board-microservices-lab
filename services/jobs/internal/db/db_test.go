@@ -5,6 +5,7 @@ package db_test
 import (
 	"context"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -46,8 +47,8 @@ func TestMigrateAppliesEmbeddedFilesOnceAndIsIdempotent(t *testing.T) {
 		versions = append(versions, v)
 	}
 	rows.Close()
-	if len(versions) != 2 || versions[0] != 1 || versions[1] != 2 {
-		t.Fatalf("schema_migrations versions = %v, want [1 2]", versions)
+	if want := []int{1, 2, 3}; !slices.Equal(versions, want) {
+		t.Fatalf("schema_migrations versions = %v, want %v", versions, want)
 	}
 	var exists bool
 	if err := pool.QueryRow(ctx, "SELECT to_regclass('public.jobs') IS NOT NULL").Scan(&exists); err != nil || !exists {

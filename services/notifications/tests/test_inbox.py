@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from fakes import FakeDynamo, client_error
+from fakes import FakeDynamo
 from notifications.inbox import (
     InboxStore,
     InvalidCursor,
