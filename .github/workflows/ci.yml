@@ -1,0 +1,152 @@
+# Tests and lint of the six services, the web app and the specs, on every pull request and on main.
+# Actions are pinned by commit. No job uses secrets. The tests that need the Kafka broker or the AWS emulator of the lab
+# skip here: run them with the `just *-test-integration` recipes.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+jobs:
+  jvm:
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [users, applications]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: unit and integration tests
+        run: ./gradlew test integrationTest --continue
+
+  go:
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [jobs, search]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: services/${{ matrix.service }}/go.mod
+          cache-dependency-path: services/${{ matrix.service }}/go.sum
+      # Same version as the *-lint recipes of the justfile.
+      - name: lint
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
+      - name: unit tests
+        run: go test -count=1 -race ./...
+      - name: integration tests
+        run: go test -count=1 -race -tags integration ./...
+
+  python:
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth, notifications]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same uv version as the service images; Python comes from .python-version.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.10
+          cache-dependency-glob: services/${{ matrix.service }}/uv.lock
+      - run: uv sync --frozen
+      - name: lint
+        run: uv run --frozen ruff check .
+      - name: unit tests
+        run: uv run --frozen pytest
+      - name: integration tests
+        run: uv run --frozen pytest -m integration -rs
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: lint
+        run: npm run lint
+      - name: tests
+        run: npm test
+      - name: build
+        run: npm run build
+
+  config:
+    name: config
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      # Same commands as `just specs-lint` and `just slo-test`.
+      - name: OpenAPI specs
+        run: npx --yes @redocly/cli@2.94.0 lint docs/openapi/*.yaml
+      - name: AsyncAPI specs
+        run: |
+          for f in applications jobs notifications search users; do
+            npx --yes @asyncapi/cli@6.3.1 validate "docs/asyncapi/$f.yaml"
+          done
+      - name: Prometheus rules
+        run: >-
+          docker run --rm -v "$PWD/config/prometheus:/p:ro" --entrypoint promtool
+          prom/prometheus:v3.16.0 test rules /p/slo_test.yml
+
+  # The only check that branch protection needs: it fails if any job above failed, was cancelled or was skipped.
+  ci:
+    name: ci
+    needs: [jvm, go, python, web, config]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: all jobs succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS" | jq -e 'all(.[]; .result == "success")'

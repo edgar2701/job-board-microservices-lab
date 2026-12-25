@@ -169,6 +169,8 @@ just search-test-integration
 just notifications-test-integration   # also needs the broker and the AWS emulator
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) runs the unit suites, the linters and the integration tests that need only Docker on every pull request. The tests that need the broker or the AWS emulator skip there.
+
 The `*-test-kafka` recipes run only the Kafka tests and need the dev broker. Go and Gradle can report cached or up-to-date results without running anything; use `go test -count=1` or `./gradlew test --rerun-tasks` to force a real run.
 
 ## Ports
