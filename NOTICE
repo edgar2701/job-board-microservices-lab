@@ -9,8 +9,8 @@ Gradle wrapper (services/applications/gradlew, gradlew.bat, services/users/gradl
   Licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
   Copyright (c) the Gradle project authors.
 
-Apache License 2.0 components are used for, among others, Kafka, Spring Boot, Ktor, OpenTelemetry, Micrometer, Flyway (flyway-core under Apache-2.0, per its repository LICENSE), TypeScript and the Go and Python libraries listed in their manifests.
-BSD and MIT components are used for PostgreSQL JDBC, Jedis, React, Vite, Vitest and others.
+Apache License 2.0 components are used for, among others, Kafka, Spring Boot, Ktor, smart-cache, Valkey GLIDE, OpenTelemetry, Micrometer, Flyway (flyway-core under Apache-2.0, per its repository LICENSE), TypeScript and the Go and Python libraries listed in their manifests.
+BSD and MIT components are used for PostgreSQL JDBC, React, Vite, Vitest and others.
 psycopg is licensed under LGPL-3.0; it is used as an unmodified library.
 logback-classic is used under the Eclipse Public License 1.0.
 

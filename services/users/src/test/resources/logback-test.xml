@@ -9,7 +9,6 @@
   <!-- Tests that drive the error paths on purpose (500 without stack trace, dead Valkey, RESP3 notice). -->
   <logger name="jobboard.users.problems" level="OFF"/>
   <logger name="jobboard.users.cache" level="ERROR"/>
-  <logger name="redis.clients" level="ERROR"/>
   <!-- Access log lines: silent here. ApplicationTest attaches its own appender to this logger for one request. -->
   <logger name="jobboard.users.access" level="INFO" additivity="false"/>
 

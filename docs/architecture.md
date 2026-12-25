@@ -57,7 +57,7 @@ flowchart LR
     Auth -->|"auth:fail:* (throttle)"| VK
 
     Users -->|"Postgres users + outbox"| PG
-    Users -->|"users:profile:* (60s)"| VK
+    Users -->|"users:profiles:* (50s)"| VK
     Users -->|"users.events (key: user_id; no consumer)"| Kafka
 
     Jobs -->|"Postgres jobs + outbox"| PG
@@ -110,7 +110,7 @@ There are six services in `services/`. Each runs in one of two modes, on the sam
 | Service | Language and Runtime | Framework and Key Libraries | Port | Own Store (Role / Tables) | Valkey | Kafka (Producer / Consumer) | HTTP to others | Metrics |
 |---|---|---|---|---|---|---|---|---|
 | **auth** | Python `>=3.13` (`python:3.13.18-slim-bookworm`) | FastAPI, Uvicorn, `argon2-cffi`, `pyjwt`, `psycopg[binary]`, `redis` | `8081` | Postgres `auth` (`credentials`; pool max 4) | Throttle `auth:fail:<sha256(email)>:<ip>` (900 s window, fail-open) | **P:** none · **C:** none | None | No |
-| **users** *(reference)* | Kotlin / JDK `21` (`eclipse-temurin:21`) | Ktor (Netty), HikariCP, Flyway, `kafka-clients`, Jedis | `8082` | Postgres `users` (`users`, `outbox`; pool max 4) | Cache `users:profile:<id>` (TTL 60s, fail-open) | **P:** `users.events` (`user.created`, `user.updated`, key `user_id`, lock `7001`) · **C:** none *(no consumer)* | None | No |
+| **users** *(reference)* | Kotlin / JDK `21` (`eclipse-temurin:21`) | Ktor (Netty), HikariCP, Flyway, `kafka-clients`, `smart-cache` | `8082` | Postgres `users` (`users`, `outbox`; pool max 4) | Cache `users:profiles:<id>` (TTL 50s, plus 10s in memory, fail-open); notices on channel `users:inv` | **P:** `users.events` (`user.created`, `user.updated`, key `user_id`, lock `7001`) · **C:** none *(no consumer)* | None | No |
 | **jobs** | Go `1.27` (`alpine:3.23`) | `net/http` (`ServeMux`), `pgx/v5`, `franz-go`, `golang-jwt/v5`, `prometheus/client_golang` | `8083` | Postgres `jobs` (`jobs`, `outbox`; pool max 4) | Not used | **P:** `jobs.events` (`job.created`, `job.closed`, key `job_id`, lock `7003`) · **C:** none | None | Yes (`GET /metrics` RED) |
 | **applications** | Java `21` (`eclipse-temurin:21`) | Spring Boot, Spring Security OAuth2, Spring Kafka, Flyway, Micrometer Prometheus | `8084` | Postgres `applications` (`applications`, `known_jobs`, `processed_events`, `outbox`) | Not used | **P:** `applications.events` (`application.*`, key `app_id`, lock `7004`) · **C:** `jobs.events` (group `applications.jobs`, DLQ `jobs.events.dlq`) | None | Yes (`GET /metrics` RED) |
 | **search** | Go `1.27` (`alpine:3.23`) | `net/http` (`ServeMux`), `pgx/v5`, `franz-go`, `golang-jwt/v5` | `8085` | Postgres `search` (`search_jobs` with `tsvector` + GIN index, `processed_events`; migration lock `(7006,0)`) | Not used | **P:** none (writes only to DLQ `jobs.events.dlq`) · **C:** `jobs.events` (group `search.jobs`) | None | No |

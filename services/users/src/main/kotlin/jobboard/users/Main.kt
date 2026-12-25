@@ -1,5 +1,6 @@
 package jobboard.users
 
+import io.github.edgar2701.smartcache.SmartCaches
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import kotlinx.coroutines.CoroutineScope
@@ -28,9 +29,9 @@ fun main() {
         exitProcess(1)
     }
     // Validated before the DataSource exists. The message never echoes the URL, which carries the password.
-    val valkey = config.valkeyUrl?.let { url ->
+    val valkeyConfig = config.valkeyUrl?.let { url ->
         try {
-            ValkeyProfileCache(url)
+            profileValkeyConfig(url)
         } catch (e: IllegalArgumentException) {
             System.err.println("users: VALKEY_URL is invalid (not echoed)")
             exitProcess(1)
@@ -44,6 +45,7 @@ fun main() {
     }
     val ds = createDataSource(creds)
     var publisher: KafkaEventPublisher? = null
+    var caches: SmartCaches? = null
 
     // A failed startup closes what was already created, then exits 1. Only class names are printed: messages can carry secrets.
     fun failStartup(message: String): Nothing {
@@ -51,7 +53,7 @@ fun main() {
         ShutdownSteps(
             listOfNotNull(
                 publisher?.let { ShutdownStep("kafka producer") { it.close() } },
-                valkey?.let { ShutdownStep("valkey") { it.close() } },
+                caches?.let { ShutdownStep("valkey") { it.close() } },
                 ShutdownStep("database pool") { ds.close() },
             ),
         ).run()
@@ -64,7 +66,8 @@ fun main() {
         failStartup("database migration failed (${e.javaClass.simpleName}); check DATABASE_URL and the database")
     }
     // Without VALKEY_URL there is no cache: reads go straight to Postgres.
-    val users = CachedUsers(JdbcUserRepository(ds), valkey ?: NoCache)
+    caches = valkeyConfig?.let(::connectProfileCaches)
+    val users = SmartCachedUsers(JdbcUserRepository(ds), caches)
     // The relay runs only when a broker is configured; without KAFKA_BOOTSTRAP_SERVERS the outbox just fills up.
     publisher = try {
         config.kafkaBootstrap?.let { KafkaEventPublisher(it) }
@@ -111,7 +114,7 @@ fun main() {
                 relayScope.cancel()
             },
             ShutdownStep("kafka producer") { if (relayStopped.get()) publisher?.close() },
-            ShutdownStep("valkey") { valkey?.close() },
+            ShutdownStep("valkey") { caches?.close() },
             ShutdownStep("database pool") { if (relayStopped.get()) ds.close() },
         ),
     )
