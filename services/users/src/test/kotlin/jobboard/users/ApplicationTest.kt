@@ -64,6 +64,8 @@ class ApplicationTest {
         application {
             module(Deps(ping = { Thread.sleep(6_000); true }, users = unusedUsers, publicKey = TestKeys.publicKey))
         }
+        // The first request also starts the application: keep that out of the measured time.
+        client.get("/not-a-route")
         val started = System.nanoTime()
         val response = client.get("/health")
         val ms = (System.nanoTime() - started) / 1_000_000
