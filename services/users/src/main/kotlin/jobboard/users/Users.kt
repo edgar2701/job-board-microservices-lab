@@ -1,20 +1,24 @@
 package jobboard.users
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.protobuf.ProtoNumber
 
+/** Also stored in Valkey as protobuf by [SmartCachedUsers]: never reuse a number, and give new fields a default. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class User(
-    val id: String,
-    val email: String,
-    @SerialName("display_name") val displayName: String,
-    val bio: String?,
-    @SerialName("created_at") val createdAt: String,
-    @SerialName("updated_at") val updatedAt: String,
+    @ProtoNumber(1) val id: String,
+    @ProtoNumber(2) val email: String,
+    @ProtoNumber(3) @SerialName("display_name") val displayName: String,
+    @ProtoNumber(4) val bio: String?,
+    @ProtoNumber(5) @SerialName("created_at") val createdAt: String,
+    @ProtoNumber(6) @SerialName("updated_at") val updatedAt: String,
 )
 
 /** What a caller who does not own the profile sees: the same fields without `email`. */

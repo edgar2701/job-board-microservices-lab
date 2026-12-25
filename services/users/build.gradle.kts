@@ -41,7 +41,13 @@ dependencies {
     implementation("org.flywaydb:flyway-database-postgresql:13.13.0")
     implementation("org.apache.kafka:kafka-clients:4.3.2")
     implementation("io.opentelemetry:opentelemetry-api:1.68.0")
-    implementation("redis.clients:jedis:8.0.2")
+    implementation("io.github.edgar2701:smart-cache:0.1.0")
+    // Only to silence GLIDE's own logger. Keep it at the version smart-cache brings.
+    implementation("io.valkey:valkey-glide:2.6.0")
+    // smart-cache logs through System.Logger; this sends it to logback instead of plain text on stderr.
+    runtimeOnly("org.slf4j:slf4j-jdk-platform-logging:2.0.19")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.11.0")
     implementation("ch.qos.logback:logback-classic:1.6.8")
     implementation("net.logstash.logback:logstash-logback-encoder:9.0")
 

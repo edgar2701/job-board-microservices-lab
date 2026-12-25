@@ -16,23 +16,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-// Default tier: the repository is CountingUsers (in memory) and the cache is ValkeyProfileCache pointed at a dead
-// port, or InMemoryProfileCache. These tests check the API and cache behaviour, not SQL, so no Postgres is needed.
-
-/** Repository wrapper that counts the reads that reach the repository. */
-private class CountingDb(private val inner: UserRepository) : UserRepository by inner {
-    val finds = AtomicInteger()
-    override fun find(id: UUID): User? {
-        finds.incrementAndGet()
-        return inner.find(id)
-    }
-}
+// Default tier: the repository is CountingUsers (in memory) and Valkey is a dead port, so smart-cache works from memory.
+// These tests check the API and cache behaviour, not SQL, so no Postgres is needed.
 
 private suspend fun ApplicationTestBuilder.createAs(sub: UUID, body: String): HttpResponse =
     client.post("/") {
@@ -44,10 +34,10 @@ private suspend fun ApplicationTestBuilder.createAs(sub: UUID, body: String): Ht
 class CacheApiTest {
 
     @Test
-    fun `GET still answers 200 within 1 second when valkey is at a dead port`() = ValkeyProfileCache(DEAD_VALKEY).use { cache ->
+    fun `GET still answers 200 within 1 second when valkey is at a dead port`() = withDeadValkey { caches ->
         testApplication {
             val db = CountingUsers()
-            val users = CachedUsers(db, cache)
+            val users = SmartCachedUsers(db, caches)
             application { module(Deps(ping = { true }, users = users, publicKey = TestKeys.publicKey)) }
 
             val owner = UUID.randomUUID()
@@ -65,17 +55,16 @@ class CacheApiTest {
                 contentType(ContentType.Application.Json)
                 setBody("""{"display_name":"Ada L"}""")
             }
-            assertEquals(200, patched.status.value, "PATCH must not fail when the eviction cannot reach valkey")
+            assertEquals(200, patched.status.value, "PATCH must not fail when the invalidation cannot reach valkey")
         }
     }
 
     @Test
-    fun `non-owner still gets no email when the profile comes from the cache`() {
-        val cache = InMemoryProfileCache()
+    fun `non-owner still gets no email when the profile comes from the cache`() = withDeadValkey { caches ->
         testApplication {
-            val db = CountingDb(CountingUsers())
+            val db = CountingUsers()
             application {
-                module(Deps(ping = { true }, users = CachedUsers(db, cache), publicKey = TestKeys.publicKey))
+                module(Deps(ping = { true }, users = SmartCachedUsers(db, caches), publicKey = TestKeys.publicKey))
             }
 
             val owner = UUID.randomUUID()
