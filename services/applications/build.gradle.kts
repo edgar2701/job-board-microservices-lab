@@ -10,7 +10,7 @@ import org.springframework.boot.gradle.plugin.SpringBootPlugin
 plugins {
     java
     application
-    id("org.springframework.boot") version "4.2.0"
+    id("org.springframework.boot") version "4.2.1"
 }
 
 group = "jobboard"
@@ -42,9 +42,15 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-micrometer-metrics")
     implementation("io.micrometer:micrometer-registry-prometheus")
     runtimeOnly("org.flywaydb:flyway-database-postgresql") // without it Flyway says "Unsupported Database: PostgreSQL"
-    runtimeOnly("org.postgresql:postgresql") // version from the Boot BOM (42.7.14)
+    runtimeOnly("org.postgresql:postgresql") // version from the Boot BOM (42.7.15)
     implementation("io.opentelemetry:opentelemetry-api") // version from the Boot BOM when managed, else 1.68.0 as in services/users
     implementation("net.logstash.logback:logstash-logback-encoder:9.0")
+
+    // Security floors for what kafka-clients brings. Remove each one when the Boot BOM brings that version or later.
+    constraints {
+        implementation("org.xerial.snappy:snappy-java:1.1.10.11")
+        implementation("at.yawk.lz4:lz4-java:1.11.4")
+    }
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
