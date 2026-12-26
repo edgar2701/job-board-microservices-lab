@@ -217,7 +217,7 @@ auth-test:
     ( . ./scripts/env.sh; cd services/auth && uv run pytest )
 
 # Auth integration tests: real Postgres in a testcontainers container (needs Docker; fails when Docker is down).
-auth-test-integration:
+auth-test-integration: (preflight "test")
     ( . ./scripts/env.sh; cd services/auth && uv run pytest -m integration )
 
 # Shared dev JWT signing keys in .state/jwt (existing keys are never overwritten; never printed)
@@ -325,7 +325,7 @@ users-test:
     ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep -E '^KAFKA_BOOTSTRAP_SERVERS=' .env.host 2>/dev/null | tail -n1 | cut -d= -f2- || true)"; cd services/users && ./gradlew test --rerun-tasks )
 
 # Integration tier (tags integration and kafka): real Postgres and Valkey through Testcontainers, so Docker must run
-users-test-integration:
+users-test-integration: (preflight "test")
     ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep -E '^KAFKA_BOOTSTRAP_SERVERS=' .env.host 2>/dev/null | tail -n1 | cut -d= -f2- || true)"; cd services/users && ./gradlew integrationTest --rerun )
 
 # Kafka relay integration test only, against the dev broker; fails (does not skip) when the broker is down
@@ -391,7 +391,7 @@ jobs-test:
     ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep '^KAFKA_BOOTSTRAP_SERVERS=' .env.host | cut -d= -f2-)"; cd services/jobs && go test -count=1 -race ./... )
 
 # Jobs tests that need the dev Postgres (testcontainers) or the broker; tagged `integration`, so they are not part of jobs-test
-jobs-test-integration:
+jobs-test-integration: (preflight "test")
     #!/usr/bin/env bash
     set -euo pipefail
     ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep '^KAFKA_BOOTSTRAP_SERVERS=' .env.host | cut -d= -f2-)"; cd services/jobs && go test -count=1 -race -tags integration ./... )
@@ -498,7 +498,7 @@ search-test:
     ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep '^KAFKA_BOOTSTRAP_SERVERS=' .env.host | cut -d= -f2-)"; cd services/search && go test -count=1 -race ./... )
 
 # Search tests that need the dev Postgres (testcontainers) or the broker; tagged `integration`, so they are not part of search-test
-search-test-integration:
+search-test-integration: (preflight "test")
     #!/usr/bin/env bash
     set -euo pipefail
     ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep '^KAFKA_BOOTSTRAP_SERVERS=' .env.host | cut -d= -f2-)"; cd services/search && go test -count=1 -race -tags integration ./... )
@@ -618,7 +618,7 @@ applications-test:
     ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep '^KAFKA_BOOTSTRAP_SERVERS=' .env.host | cut -d= -f2-)"; cd services/applications && ./gradlew test --rerun-tasks )
 
 # Applications integration tier (tag integration: Postgres via Testcontainers, KafkaIT); needs Docker
-applications-test-integration:
+applications-test-integration: (preflight "test")
     ( . ./scripts/env.sh; export KAFKA_BOOTSTRAP_SERVERS="$(grep '^KAFKA_BOOTSTRAP_SERVERS=' .env.host | cut -d= -f2-)"; cd services/applications && ./gradlew integrationTest --rerun )
 
 # Kafka integration test only (jobs.events consumer and applications.events relay) against the dev broker; fails (does not skip) when the broker is down
@@ -897,7 +897,7 @@ notifications-test:
       cd services/notifications && uv run pytest )
 
 # Same environment as notifications-test, but the integration tests FAIL instead of skipping when a dependency does not answer.
-notifications-test-integration:
+notifications-test-integration: (preflight "test")
     #!/usr/bin/env bash
     set -euo pipefail
     ( . ./scripts/env.sh
@@ -959,6 +959,14 @@ auth-lint:
 # Python lint: ruff, rule set in services/notifications/pyproject.toml.
 notifications-lint:
     cd services/notifications && uv run --frozen ruff check .
+
+# Checks Docker's free disk and memory, the CPU load and the lab before a heavy run; mode is build or test. Changes nothing.
+preflight mode='test':
+    @bash scripts/preflight.sh "$1"
+
+# Integration suites, two at a time (no argument: all six). Prints one line per suite and the end of each failed log.
+test-integration *svcs:
+    @bash scripts/test-integration.sh "$@"
 
 # Local gate: every unit tier, the lint recipes and web lint. Runs each one even after a failure, prints a summary, exits non-zero if any failed.
 check:

@@ -197,6 +197,8 @@ After changing `.env.host`: `just services-env && just services-up`.
 | Notifications | `just notifications-test` | `just notifications-test-integration` |
 | Web | `just web-test`, `just web-lint` | `just web-check` (needs the stack and the seed) |
 
+`just test-integration` runs the six integration suites two at a time. Every integration suite and `just services-build` start with `just preflight`: it fails below 10 GB (build) or 3 GB (test) of free Docker disk, or 1 GB of available memory, and only warns about CPU load. `PREFLIGHT_MIN_DISK_MB` and `PREFLIGHT_MIN_MEM_MB` change the limits.
+
 Integration tests start Testcontainers, which publish ports on `0.0.0.0`: do not check port exposure while they run.
 
 ### Data and Kafka
