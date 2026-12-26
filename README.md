@@ -212,7 +212,7 @@ Images are pinned by tag in `compose.yaml`. The service Dockerfiles pin their ba
 - **Tags, not digests.** Images are pinned by tag, so a rebuild can pull different bytes than the last one. Pin by digest if a build must be reproducible.
 - **The AWS emulator is not version-pinned.** `Dockerfile.aws-emulator` downloads the RPM from the emulator's LTS `latest` path and checks no checksum, so a rebuild can install a different version. This is the only input fetched from a moving path.
 - **No licence inventory and no SBOM.** The repository has the MIT `LICENSE` for this project only. It has no list of third-party licences and no software bill of materials.
-- **No CI.** The repository has no CI workflow, so nothing runs the test suites automatically. The suites that use Testcontainers need a running Docker daemon (Colima). The `*-test-kafka` and `notifications-test-integration` recipes also need the dev broker and the AWS emulator, which are started by `just up` and `just aws-up`. Run the suites locally.
+- **CI does not cover everything.** The tests that need the dev broker or the AWS emulator skip in GitHub Actions. Run them locally with `just test-integration`, after `just up` and `just aws-up`.
 
 ## Modes and operations
 
@@ -229,7 +229,7 @@ Images are pinned by tag in `compose.yaml`. The service Dockerfiles pin their ba
 - **The web app returns 404 or an empty page:** `web/dist` is missing. Run `just web-build && just web-up`.
 - **Ports 8081 to 8086 are busy:** both modes are running. Stop one.
 - **`FATAL: sorry, too many clients already`:** Postgres allows 30 connections (`max_connections=30`). Close extra `psql` sessions or hybrid instances.
-- **Nothing responds after Mac sleep:** `brew services restart colima`, then `just up`.
+- **Nothing responds after Mac sleep:** restart the VM with `brew services stop colima`, `colima stop` and `brew services start colima`, one at a time, then run `just up` and `just services-up`. Do not use `brew services restart colima`: it can restart Docker but leave the old VM running.
 - **After moving the repo:** the Colima mount and `AWS_CA_BUNDLE` in `.env.host` still point at the old path. Update both, restart Colima, then run `just up` again.
 - **`just init` says old volumes exist:** the volumes hold old passwords. `just nuke` deletes all data, so run it only when losing the local data is intended.
 

@@ -27,7 +27,7 @@ Compose profiles: the `COMPOSE_PROFILES` variable in `.env` decides which profil
 
 - **Secrets:** do not print `.env*`, `.state/**` or `*.pem`. Do not run `docker compose config` without `--services`.
 - **Data:** `just nuke`, `down -v`, `volume rm` and `just demo-clean apply` destroy data. Run them only when losing that data is intended.
-- **Colima:** it runs as the `sh.brew.colima` service. Stop or restart it only with `brew services`. Do not start Colima from a shell session that may end: the VM stops when that session ends.
+- **Colima:** it runs as the `sh.brew.colima` service. To restart the VM, run `brew services stop colima`, `colima stop` and `brew services start colima`, one at a time. `brew services restart colima` can restart Docker but leave the old VM running; `colima ssh -- uptime` shows whether the VM is new. Do not start Colima from a shell session that may end: the VM stops when that session ends.
 - **Loopback:** every published port binds to `127.0.0.1`.
 - **Demos:** `just demo`, `*-demo` and `just web-sse-check` create jobs, applications and notifications on every run, under the two seed accounts. They never create users, and they need `just seed` (containers) or `just auth-provision` (hybrid) first.
 - **Verification:** `exit 0` is not enough. Go prints `(cached)` and Gradle prints `UP-TO-DATE` when they run nothing. Use `go test -count=1` or `./gradlew test --rerun-tasks`.
@@ -124,7 +124,7 @@ First step, always: `colima list`, `docker ps -a`, `just services-ps`, and `dock
 | Web returns 404 or empty | `web/dist` missing | `just web-build && just web-up` |
 | SLO panels show `No data` | No 5xx responses (the ratio has no series) | Expected |
 | `just init` says `run just nuke` | Volumes with old passwords and no `.env` | Stop. `nuke` deletes the data; run it only when losing the data is intended |
-| Mac came back from sleep and nothing responds | VM in a bad state | `brew services restart colima`, then `just up`, then section 3 |
+| Mac came back from sleep and nothing responds | VM in a bad state | Restart the VM (section 2, Colima), then section 3 |
 | Colima stops on its own | See below | |
 
 **Colima stopping:** check the last line of `~/.colima/_lima/colima/ha.stderr.log`, `launchctl print gui/$(id -u)/sh.brew.colima`, `sysctl vm.swapusage` and, after starting, `colima ssh -- journalctl -b -1`. Infrastructure containers have no restart policy and do not restart on their own; the service containers use `unless-stopped`.
@@ -242,7 +242,7 @@ Loki keeps 24 h of logs and loses them when its container is recreated. Promethe
 
 1. `just services-down && just down`
 2. Update `mounts:` in `~/.colima/default/colima.yaml`.
-3. `brew services restart colima`.
+3. Restart the VM (section 2, Colima).
 4. `just init` (regenerates `.env.host`, including the `AWS_CA_BUNDLE` path, and keeps the database URLs).
 5. `uv sync --frozen --reinstall` in `services/auth` and `services/notifications`.
 6. `just up && just aws-up && just services-env && just services-up && just demo` (`just demo` creates a job and an application, no users).
