@@ -50,7 +50,7 @@ services-env:
     echo "wrote .state/containers.env"
 
 # Builds the images of the services profile (no argument: all of them). Classic builder only (no buildx).
-services-build *svcs:
+services-build *svcs: (preflight "build")
     #!/usr/bin/env bash
     set -euo pipefail
     if [ "$#" -eq 0 ]; then
