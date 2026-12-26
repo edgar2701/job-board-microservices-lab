@@ -11,6 +11,7 @@ import os
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -33,7 +34,8 @@ AWS_REQUIRED = os.environ.get("NOTIFICATIONS_AWS_IT_REQUIRED") == "1"
 TRACE = "0af7651916cd43dd8448eb211c80319c"
 TRACEPARENT = b"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 JOB = "b0000000-0000-4000-8000-000000000002"
-OCCURRED = "2026-11-25T14:03:09.123Z"
+# One day old: an inbox item expires 30 days after this time, and the emulator deletes an expired item at once.
+OCCURRED = datetime.fromtimestamp(time.time() - 86400, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 PROCESSED_HEADERS = {"x-original-topic", "x-original-partition", "x-original-offset", "x-error", "x-attempts"}
 
 
