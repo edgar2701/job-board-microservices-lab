@@ -21,7 +21,7 @@ Design details are in `docs/architecture.md`; the API contract is in `docs/servi
 | Prometheus / Grafana / Loki | 9090 / 3000 / 3100 | | |
 | Kafka UI (read-only) | 8090 | `just ui` starts it | |
 
-Compose profiles: the `COMPOSE_PROFILES` variable in `.env` decides which profiles `up` and `health` start. `just up-light` starts the same profiles without Grafana.
+Compose profiles: the `COMPOSE_PROFILES` variable in `.env` decides which profiles `up` and `health` start.
 
 ## 2. Rules before touching anything
 

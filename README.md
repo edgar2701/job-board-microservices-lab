@@ -116,7 +116,6 @@ Notes:
 
 - `just --list` shows every recipe with a one-line description.
 - `just up` starts the profiles listed in `COMPOSE_PROFILES` in `.env`. The default set is `core,events,obs` (observability included). The `aws` profile is not in that default, so `just aws-up` starts the emulator separately; to include it in `just up` and `just health`, add `aws` to `COMPOSE_PROFILES`.
-- `just up-light` does the same without Grafana, for a machine short on memory. Metrics, logs and traces are still collected (Prometheus, Loki and Jaeger keep running); `just up` brings Grafana back.
 - The gateway (nginx, port 8088) starts with `just services-up`, not with `just up`.
 - `just down` does **not** stop the service containers. Use `just services-down` for those, then `just down` for the infrastructure.
 - `just demo` runs an end-to-end story with the two seed accounts (run `just seed` first). It **creates a job, an application and notifications on every run**, and no users. Run it on purpose.

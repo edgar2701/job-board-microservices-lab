@@ -58,13 +58,6 @@ up:
     [ -f .env ] && ! grep -q CHANGE_ME .env || { echo "run just init"; exit 1; }
     docker compose up -d --wait
 
-# Same as up but without Grafana, to save memory (removes its container; `just up` brings it back)
-up-light:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    [ -f .env ] && ! grep -q CHANGE_ME .env || { echo "run just init"; exit 1; }
-    docker compose up -d --wait --scale grafana=0
-
 # Stop everything (keeps volumes)
 down:
     just _scale-stop
@@ -175,10 +168,7 @@ health:
         jaeger) run "$s" curl --retry 20 --retry-connrefused --retry-delay 2 -sf http://127.0.0.1:16686/ ;;
         aws-emulator) run "$s" curl --cacert .state/aws-emulator/ca.pem -sf https://127.0.0.1:9297/__admin/health ;;
         prometheus) run "$s" curl -sf http://127.0.0.1:9090/-/healthy ;;
-        grafana)
-          # No container at all means up-light; a stopped or broken one still fails.
-          if ids=$(docker compose ps -aq grafana) && [ -z "$ids" ]; then echo "SKIP $s (not created: just up starts it)"
-          else run "$s" curl -sf http://127.0.0.1:3000/api/health; fi ;;
+        grafana) run "$s" curl -sf http://127.0.0.1:3000/api/health ;;
         *) echo "SKIP $s" ;;
       esac
     done
