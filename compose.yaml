@@ -203,7 +203,7 @@ services:
       - ./config/loki:/etc/loki:ro
       # No tmpfs on /loki: logs live in the container layer (gone on recreate, as intended).
     command: ["-config.file=/etc/loki/loki.yml"]
-    mem_limit: 192m
+    mem_limit: 384m
     logging: *logging
     <<: *hardened
 
@@ -217,7 +217,7 @@ services:
       - ./config/alloy:/etc/alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
     command: ["run","--storage.path=/var/lib/alloy/data","/etc/alloy/config.alloy"]
-    mem_limit: 128m
+    mem_limit: 256m
     logging: *logging
     <<: *hardened
     depends_on:
