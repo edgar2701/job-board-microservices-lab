@@ -1,0 +1,9 @@
+# False positive: the OSV record for GHSA-fjhj-hvgg-j937 has no fixed version for this parent module,
+# while the GitHub advisory lists it as affected only below 1.3.0. Remove this once OSV corrects the record.
+[[PackageOverrides]]
+name = "go.opentelemetry.io/otel/exporters/otlp/otlptrace"
+version = "1.48.0"
+ecosystem = "Go"
+vulnerability.ignore = true
+effectiveUntil = 2027-01-31
+reason = "GHSA-fjhj-hvgg-j937: no upper bound in OSV; GitHub lists only < 1.3.0"
