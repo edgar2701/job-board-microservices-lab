@@ -220,7 +220,7 @@ class SmartCachedUsersIT {
     }
 
     @Test
-    fun `a committed patch is returned even when valkey refuses the delete`() = OwnValkey().use { valkey ->
+    fun `a committed patch is returned even when valkey refuses the delete`(): Unit = OwnValkey().use { valkey ->
         val users = CountingUsers()
         val id = newUser(users)
         connect(valkey.url).use { caches ->
@@ -235,12 +235,16 @@ class SmartCachedUsersIT {
             logger.level = Level.WARN
             try {
                 assertEquals("Renamed", cached.patch(id, PatchUser(displayName = "Renamed"))!!.displayName)
+                assertEquals("Renamed", users.rows[id]!!.displayName)
+                // The listener runs on a thread of smart-cache. toTypedArray: that thread may still be appending.
+                eventually("the warning of the listener", 5_000) {
+                    lines.list.toTypedArray().any { "valkey refused changes of cache profiles" in (it as ILoggingEvent).formattedMessage }
+                }
             } finally {
                 logger.level = level
                 logger.detachAppender(lines)
             }
-            assertEquals("Renamed", users.rows[id]!!.displayName)
-            assertTrue(lines.list.any { "InvalidationFailedException" in it.formattedMessage }, "got ${lines.list}")
+            Unit // JUnit ignores a test that returns a value
         }
     }
 

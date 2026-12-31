@@ -1,9 +1,11 @@
 package jobboard.users
 
-import glide.api.logging.Logger
-import io.github.edgar2701.smartcache.InvalidationFailedException
+import io.github.edgar2701.smartcache.OutageEndedEvent
+import io.github.edgar2701.smartcache.OutageStartedEvent
+import io.github.edgar2701.smartcache.RefusedChangesEvent
 import io.github.edgar2701.smartcache.SmartCache
 import io.github.edgar2701.smartcache.SmartCacheException
+import io.github.edgar2701.smartcache.SmartCacheListener
 import io.github.edgar2701.smartcache.SmartCaches
 import io.github.edgar2701.smartcache.ValkeyConfig
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +79,31 @@ private fun decodePassword(rawUserInfo: String?): String? {
     }
 }
 
+/** What the cache reports about itself. Called on a thread of smart-cache, so a line follows its operation. No keys. */
+private object ProfileCacheListener : SmartCacheListener {
+    override fun onRefusedChanges(event: RefusedChangesEvent) {
+        if (event.refused > 0 || event.untracked > 0) {
+            log.warn(
+                "valkey refused changes of cache {} (refused={}, untracked={}, waiting={}); values may be stale up to 60 s",
+                event.cacheName, event.refused, event.untracked, event.waiting,
+            )
+        } else {
+            log.info(
+                "refused changes of cache {} resolved (deleted={}, expired={}, waiting={})",
+                event.cacheName, event.deleted, event.expired, event.waiting,
+            )
+        }
+    }
+
+    override fun onOutageStarted(event: OutageStartedEvent) {
+        log.warn("profile cache outage started (reason={}, atStartup={})", event.reason, event.atStartup)
+    }
+
+    override fun onOutageEnded(event: OutageEndedEvent) {
+        log.info("profile cache outage ended")
+    }
+}
+
 /**
  * Connects, or returns null (no cache, reads go to Postgres) when Valkey refuses the credentials. A Valkey that does
  * not answer is not a failure: smart-cache starts in outage mode and recovers alone. Close the result on shutdown.
@@ -84,8 +111,8 @@ private fun decodePassword(rawUserInfo: String?): String? {
 fun connectProfileCaches(config: ValkeyConfig): SmartCaches? = try {
     // GLIDE writes coloured text to stdout, where this service promises one JSON object per line. smart-cache logs the
     // outages itself.
-    Logger.setLoggerConfig(Logger.Level.OFF)
-    SmartCaches.tiered(config, prefix = "users")
+    SmartCaches.setValkeyClientLog(System.Logger.Level.OFF)
+    SmartCaches.tiered(config, prefix = "users", listener = ProfileCacheListener)
 } catch (e: SmartCacheException) {
     log.warn("valkey refused the connection ({}); running without the profile cache until a restart", e.javaClass.simpleName)
     null
@@ -123,20 +150,6 @@ class SmartCachedUsers(private val inner: UserRepository, caches: SmartCaches?) 
      */
     override fun patch(id: UUID, p: PatchUser): User? {
         val cache = profiles ?: return inner.patch(id, p)
-        var committed = false
-        var user: User? = null
-        try {
-            runBlocking {
-                cache.write(id) {
-                    user = inner.patch(id, p)
-                    committed = true
-                }
-            }
-        } catch (e: InvalidationFailedException) {
-            // Valkey refused the delete. The change is in Postgres, so it is not an error of the request.
-            if (!committed) throw e
-            log.warn("valkey refused a profile invalidation ({}); it may be stale up to 60 s", e.javaClass.simpleName)
-        }
-        return user
+        return runBlocking { cache.write(id) { inner.patch(id, p) } }
     }
 }

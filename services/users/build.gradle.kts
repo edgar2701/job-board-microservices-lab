@@ -41,9 +41,7 @@ dependencies {
     implementation("org.flywaydb:flyway-database-postgresql:13.13.0")
     implementation("org.apache.kafka:kafka-clients:4.3.2")
     implementation("io.opentelemetry:opentelemetry-api:1.68.0")
-    implementation("io.github.edgar2701:smart-cache:0.1.0")
-    // Only to silence GLIDE's own logger. Keep it at the version smart-cache brings.
-    implementation("io.valkey:valkey-glide:2.6.0")
+    implementation("io.github.edgar2701:smart-cache:0.2.0")
     // smart-cache logs through System.Logger; this sends it to logback instead of plain text on stderr.
     runtimeOnly("org.slf4j:slf4j-jdk-platform-logging:2.0.19")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
@@ -60,6 +58,8 @@ dependencies {
     }
 
     testImplementation("org.testcontainers:testcontainers-postgresql:2.0.5")
+    // The tests look into Valkey with their own client. Keep it at the version smart-cache brings.
+    testImplementation("io.valkey:valkey-glide:2.6.0")
     testImplementation("io.ktor:ktor-server-test-host-jvm:$ktorVersion")
     testImplementation(kotlin("test"))
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
